@@ -59,12 +59,6 @@ I risultati sperimentali dimostrano la solidità dell'architettura e definiscono
 
 | Metrica di Valutazione | Punteggio (PreBioChem-4B) |
 | --- | --- |
-| **Entity F1-Score** (Livello I) | 0.719
-
- |
-| **Strict Score Strutturale** (Livello II) | 0.438
-
- |
-| **Network F1-Score** (Livello III) | 0.513
-
- |
+| **Entity F1-Score** (Livello I) | 0.719 |
+| **Strict Score Strutturale** (Livello II) | 0.438 |
+| **Network F1-Score** (Livello III) | 0.513 |
