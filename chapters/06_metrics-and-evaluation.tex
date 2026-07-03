@@ -1,0 +1,104 @@
+\chapter{Metodologia di Valutazione}
+L'estrazione automatizzata di reazioni chimiche dalla letteratura scientifica non strutturata tramite LLM presenta una sfida di valutazione peculiare. Le metriche tradizionali dell'NLP basate sulla sovrapposizione esatta di stringhe (come BLEU \cite{papineni-etal-2002-bleu} o ROUGE \cite{ganesan2018rouge20updatedimproved}), così come la rigida equivalenza strutturale dei formati JSON, risultano intrinsecamente inadeguate se applicate alla chemioinformatica.
+
+Il dominio chimico è infatti caratterizzato da due problematiche fondamentali:
+\begin{enumerate}
+    \item \textbf{Estrema variabilità della nomenclatura:} Una singola molecola può essere descritta nel testo utilizzando nomi IUPAC, acronimi biologici, stringhe SMILES o formule brute;
+    \item \textbf{Ambiguità strutturale:} Una reazione multi-stadio può essere logicamente rappresentata da un autore come una singola trasformazione macroscopica, oppure suddivisa in molteplici micro-step isolati.
+\end{enumerate}
+
+Per valutare in modo oggettivo la reale capacità del modello di inferire nel dominio chimico, è stata progettata ed implementata una pipeline di valutazione basata su una metodologia multi-livello, semantica ed agnostica rispetto alla struttura. Questa metrica attinge a concetti di chemioinformatica (per la canonizzazione della nomenclatura) e di teoria dei grafi (per le topologie utilizzate) al fine di separare i meri errori di formattazione dalle reali allucinazioni o dai fallimenti logici nell'estrazione.
+
+Inoltre, la metrica è progettata per gestire i documenti puramente discorsivi: qualora la Ground Truth sia vuota e il modello si astenga correttamente dall'estrarre reazioni, l'algoritmo riconosce l'evento come un Vero Negativo perfetto, assegnando un punteggio F1 di 1.0, premiando così la capacità del modello di evitare allucinazioni.
+
+\section{Preprocessing dell'output JSON}
+Prima di procedere con l'analisi semantica, la pipeline è stata strutturata per ovviare alle instabilità di formattazione tipiche dei modelli generativi, affinché eventuali errori di sintassi JSON non costituissero motivo di penalizzazione per i risultati del modello. Gli LLM possono infatti produrre JSON sintatticamente malformati (virgolette mancanti, virgole finali errate, output troncati). I parser standard scartano questi errori, sollevando un'eccezione che causerebbe una mancata valutazione di una entry potenzialmente corretta. Per garantire che la metrica valuti la capacità di estrazione del modello e non la mera conformità sintattica, è stata integrata la libreria \texttt{json\_repair} \cite{Baccianella_JSON_Repair_-_2025}. Questa applica un parsing euristico aggressivo per recuperare i dizionari validi dagli output degradati, permettendo alla valutazione di procedere sui dati effettivamente estratti.
+
+\section{Livello I: Normalizzazione delle Entità (Entity F1)}
+Prima di valutare le topologie di reazione, il primo livello della pipeline valuta la capacità del modello di identificare correttamente le entità chimiche presenti nel testo (assimilabile ad un task di NER).
+
+Il sistema aggrega tutte le entità estratte nel \texttt{compound\_inventory} (indipendentemente dal ruolo assegnato) e tenta di risolverle verso un identificatore universale (rappresentazione canonica). Questo processo di normalizzazione opera in quattro step sequenziali:
+\begin{enumerate}
+    \item \textbf{API REST PubChem \cite{10.1093/nar/gkae1059}:} Tenta un match esatto per recuperare il \texttt{Compound ID} (CID) e l'hash InChIKey;
+    \item \textbf{Entrez E-utilities:} Se il match rigoroso fallisce, viene eseguita una ricerca euristica sul database NCBI Entrez \cite{NCBI_Entrez_2026} per individuare sinonimi fortemente correlati;
+    \item \textbf{Stripping semantico:} Se le API falliscono a causa del ``rumore'' testuale, la pipeline applica una normalizzazione lessicale aggressiva ispirata alle ontologie chimiche. Vengono rimossi i tag isotopici (es. \texttt{13C-}), gli stati fisici o i sali (es. \texttt{trihydrate}, \texttt{hydrochloride}), i descrittori generici (\textit{derivative}, \texttt{complex}) e standardizzati gli acronimi biologici (es. \texttt{L-Pro} $\iff$ \texttt{L-Proline}, \texttt{NH2} $\iff$ \texttt{amino});
+    \item \textbf{Fuzzy Cross-Matching:} Come ultima risorsa, se un'entità rimane irrisolta, la sua stringa ripulita viene confrontata in modalità \textit{fuzzy} contro le entità non risolte della Ground Truth (con threshold di similarità $> 0.70$), proteggendo algoritmicamente specifici tag alfanumerici (evitando, ad esempio, che \texttt{Intermediate 4a} collassi in \texttt{Intermediate 4b}).
+\end{enumerate}
+
+Siano $E_P$ l'insieme delle entità normalizzate predette dal modello, e $E_{GT}$ l'insieme delle entità normalizzate presenti nella Ground Truth. Le metriche vengono definite sulle operazioni insiemistiche:
+\begin{itemize}
+    \item \textbf{True Positive ($TP_{ent}$):} L'entità è stata individuata correttamente dal modello. $TP_{ent} = |E_P \cap E_{GT}|$;
+    \item \textbf{False Positive ($FP_{ent}$):} Entità allucinata (inventata) dal modello o non pertinente. $FP_{ent} = |E_P \setminus E_{GT}|$
+    \item \textbf{False Negative ($FN_{ent}$):} Entità presente nella Ground Truth che il modello ha omesso. $FN_{ent} = |E_{GT} \setminus E_{P}|$
+\end{itemize}
+
+Di conseguenza, l'accuratezza estrattiva a livello di entità chimiche è calcolata come:
+\[
+Precision_{ent} = \frac{TP_{ent}}{TP_{ent} + FP_{ent}} = \frac{|E_P \cap E_{GT}|}{|E_P|}
+\]
+\[
+Recall_{ent} = \frac{TP_{ent}}{TP_{ent} + FN_{ent}} = \frac{|E_P \cap E_{GT}|}{|E_{GT}|}
+\]
+\[
+F1_{ent} = 2 \cdot \frac{Precision_{ent} \cdot Recall_{ent}}{Precision_{ent} + Recall_{ent}}
+\]
+
+Un punteggio elevato di Entity F1 certifica la solidità del modello a livello puramente estrattivo. Indica che l'LLM è in grado di ``leggere'' accuratamente il testo scientifico, isolando le molecole reali e superando le insidie del gergo chimico. Al contrario, un punteggio basso segnala criticità fondamentali: un crollo nella \textit{Precision} evidenzia la tendenza del modello alle allucinazioni, mentre una bassa \textit{Recall} indica un alto tasso di omissione verso composti chimici cruciali per l'esperimento.
+
+\section{Livello II: Allineamento Strutturale delle Reazioni}
+Questo livello valuta l'organizzazione logica della reazione, ovvero la capacità del modello di identificare e partizionare le reazioni chimiche mantenendo la struttura definita dagli annotatori umani.
+
+Siano $R_P$ l'insieme delle reazioni predette dal modello e $R_{GT}$ l'insieme delle reazioni presenti nella Ground Truth, e sia $J$ la funzione che calcola l'indice di Jaccard. Nel valutare la similarità semantica tra una reazione predetta $r_p$ e una reazione reale $r_{gt}$, la metrica non richiede una corrispondenza esatta, ma calcola una similarità composita. Ogni reazione viene divisa nei due insiemi fondamentali, input ($In$) e prodotti ($Prod$). La similarità tra due reazioni è definita come la media aritmetica degli indici di Jaccard calcolati indipendentemente sulle due componenti:
+\[
+Sim(r_p, r_{gt}) = \frac{J(In_p, In_{gt}) + J(Prod_p, Prod_{gt})}{2}
+\]
+Per stabilire quale reazione predetta corrisponda a quale reazione reale, il problema viene modellato su un grafo bipartito, come illustrato in figura \ref{fig:hungarian}. La risoluzione ottimale degli accoppiamenti è delegata all'Algoritmo Ungherese (Linear Sum Assignment), che individua l'assegnazione capace di minimizzare il costo globale, ovvero di massimizzare la somma totale delle similarità $Sim(r_p, r_{gt})$, come illustrato
+
+Sia $M$ l'insieme delle coppie $(r_p, r_{gt})$ assegnate dall'algoritmo. Per ottenere una metrica scalare unificata che tenga conto sia delle allucinazioni (sovrastima) che delle omissioni (sottostima), la somma delle similarità viene normalizzata dividendo per il numero massimo di reazioni tra i due insiemi originari.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1\linewidth]{images/06-1_bipartite.png}
+    \caption{Allineamento strutturale delle reazioni modellato come problema di assegnazione su grafo bipartito.}
+    \label{fig:hungarian}
+\end{figure}
+\newpage
+Questo genera lo \texttt{Strict Bipartite Score}:
+\[
+Strict\ Score = \frac{\sum_M Sim(r_p, r_{gt})}{\max(|R_P|, |R_{GT}|)}
+\]
+
+La normalizzazione per la massima cardinalità tra gli insiemi $R_P$ e $R_{GT}$ agisce intrinsecamente come una penalizzazione bilaterale. Se il modello estrae 10 reazioni, ma la Ground Truth ne contiene 5, la divisione per 10 abbatte il punteggio comportandosi come una metrica di \textit{Precision}. Se il modello ne estrae 5 contro le 10 reali, la divisione penalizza la mancata estrazione comportandosi come la \textit{Recall}.
+
+Un punteggio basso in questa metrica indica un \textit{Chunking Mismatch}. Il modello potrebbe aver compresso due step sequenziali in una reazione macroscopica, disallineando la topologia rispetto alla Ground Truth pur avendo individuato i composti e, seppur in modo differente, le reazioni corrette.
+
+\section{Livello III: Analisi tramite DAG (Network F1)}
+Per superare la severa penalizzazione causata dal \textit{Chunking Mismatch}, questo livello valuta la logica chimica macroscopica mediante la teoria dei grafi.
+
+Ogni documento è modellato come un DAG (\textit{Directed Acyclic Graph}), in cui i nodi sono le entità chimiche e gli archi orientati rappresentano le trasformazioni di queste, ovvero tracciandoli dagli input (Substrati, Reagenti, Solventi, Catalizzatori) ai prodotti (vedi figura \ref{fig:dag}).
+
+Dal DAG primario viene calcolata la chiusura transitiva, ovvero se il modello estrae la sequenza $A\rightarrow B\rightarrow C$, viene considerato l'arco implicito $A \rightarrow C$.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1\linewidth]{images/06-2_dag.png}
+    \caption{Esempio di pathway di reazione rappresentato tramite Grafo Aciclico Orientato (DAG) e relativa chiusura transitiva}
+    \label{fig:dag}
+\end{figure}
+
+Siano $A_P$ l'insieme degli archi della chiusura transitiva predetta e $A_{GT}$ l'insieme degli archi della chiusura transitiva della Ground Truth. Qui, l'unità di misura è la trasformazione chimica globale:
+\begin{itemize}
+    \item \textbf{True Positive ($TP_{net}$):} Una connessione Input $\rightarrow$ Prodotto correttamente dedotta. $TP_{net} = |A_P \cap A_{GT}|$
+    \item \textbf{False Positive ($FP_{net}$):} Una trasformazione allucinata (collegamento tra molecole non reagenti). $FP_{net} = |A_P \setminus A_{GT}|$
+    \item \textbf{False Negative ($FN_{net}$):} Un pathway chimico mancato dal modello ma presente nella Ground Truth. $FN_{net} = |A_{GT} \setminus A_P|$
+\end{itemize}
+
+Di conseguenza, l'accuratezza estrattiva nel riconoscimento dei pathway chimici è calcolata come:
+\[
+Precision_{net} = \frac{|A_P \cap A_{GT}|}{|A_P|},\ Recall_{net} = \frac{|A_P \cap A_{GT}|}{|A_{GT}|}
+\]
+\[
+F1_{net} = 2 \cdot \frac{Precision_{net} \cdot Recall_{net}}{Precision_{net} + Recall_{net}}
+\]
+
+Questo livello certifica che il modello ha catturato il meccanismo macroscopico di trasformazione, indipendentemente da come abbia strutturato la sintassi del JSON dei passaggi intermedi.

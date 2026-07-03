@@ -1,0 +1,77 @@
+\chapter{Introduzione}
+
+\section{Il problema dei dati nella chimica prebiotica}
+
+La chimica prebiotica è la branca della chimica che studia i processi chimici e le reazioni che hanno preceduto, e potenzialmente portato, all'origine della vita sulla Terra.
+
+Per comprendere quali molecole complesse possano emergere da precursori semplici sotto specifiche condizioni ambientali (come temperatura, pressione, radiazioni, o presenza di determinati catalizzatori), i ricercatori hanno la necessità di analizzare e confrontare un numero elevatissimo di reazioni chimiche.
+
+Tuttavia, a differenza di altri domini scientifici che dispongono di standard di archiviazione consolidati (come la bioinformatica con i database di sequenze genomiche), la chimica prebiotica presenta una marcata carenza infrastrutturale. Sebbene la chimica tradizionale si appoggi a vasti database (come Reaxys o SciFinder) basati su reazioni isolate e condizioni statiche, la ricerca prebiotica ha faticato a strutturare i propri complessi \textit{network} reattivi in archivi centralizzati.
+
+Solo di recente la comunità scientifica ha iniziato ad affrontare questo problema. Un esempio è rappresentato da \textit{ChemOrigins} \cite{Cuevas-Zuviria2025.06.10.658922}, un recente database dedicato ai \textit{pathway} prebiotici. Tuttavia, tali sforzi si basano sull'annotazione e curatela manuale da parte della comunità (\textit{community-curated}). Sebbene prezioso, questo approccio porta con sé un limite metodologico intrinseco: non è scalabile. La mole di dati prebiotici prodotta è considerevole e continua a crescere, ma tali informazioni rimangono per la maggior parte sparse nella letteratura scientifica.
+
+La necessità di estrarre ed organizzare questa conoscenza in modo automatico fa emergere un problema di natura strettamente informatica e di \textit{Data Engineering}:
+\begin{enumerate}
+    \item \textbf{Formato discorsivo:} Le reazioni non sono schematizzate in tabelle standardizzate o formati \textit{machine-readable} (come JSON o XML), ma sono espresse in linguaggio naturale;
+    \item \textbf{Eterogeneità delle descrizioni:} Autori diversi, o \textit{journal} diversi, utilizzano nomenclature, abbreviazioni e stili redazionali differenti nel descrivere le procedure sperimentali;
+    \item \textbf{Estrazione manuale onerosa:} Il volume di pubblicazioni accumulate nei decenni rende impraticabile l'analisi e l'estrazione manuale da parte di un team di chimici, richiedendo un dispendio di tempo incompatibile con la normale attività di ricerca.
+\end{enumerate}
+
+Di conseguenza, per poter costruire un database che permetta alla comunità scientifica di applicare tecniche di \textit{data mining} o algoritmi di \textit{machine learning} per la scoperta di nuove reazioni prebiotiche, è prima necessario superare il collo di bottiglia dell'\textit{Information Extraction} da testo non strutturato e altamente tecnico.
+
+\section{I limiti degli strumenti di Information Extraction attuali}
+Sebbene esistano già in letteratura strumenti di \textit{Information Extraction} dedicati al dominio chimico (come \textit{ChemDataExtractor} \cite{Swain2016}), questi sono stati progettati primariamente per la chimica organica sintetica classica. L'applicazione \textit{out-of-the-box} di questi strumenti alla chimica prebiotica risulta inefficace a causa di una profonda differenza nel paradigma di ricerca e, conseguentemente, nella struttura del testo scientifico.
+
+Per comprendere questa discrepanza, è sufficiente confrontare il tipico linguaggio utilizzato nei due domini. Nella chimica sintetica tradizionale, gli esperimenti seguono un approccio mirato: l'obiettivo è sintetizzare una specifica molecola massimizzandone la resa. Il testo si presenta lineare e procedurale, ideale per i classici algoritmi di \textit{Named Entity Recognition} (NER):
+
+\begin{quote}
+    \textit{«Una soluzione di benzaldeide (10 mmol) e anilina (10 mmol) in etanolo (20 mL) è stata riscaldata a 80 °C per 2 ore, ottenendo il prodotto desiderato con una resa del 95\%.»}
+\end{quote}
+
+La chimica prebiotica, al contrario, si fonda sui principi della \textit{Systems Chemistry}. Gli esperimenti simulano ambienti geochimici complessi in cui molteplici molecole interagiscono simultaneamente. La descrizione testuale diventa inevitabilmente un groviglio di condizioni ambientali prolungate e relazioni interdipendenti:
+
+\begin{quote}
+    \textit{«Una miscela acquosa contenente formammide (0.1 M) e polvere meteoritica (50 mg) è stata sottoposta a 10 cicli di evaporazione e reidratazione (wet-dry cycles) a 85 °C sotto irraggiamento UV per 48 ore. Questo ha generato una miscela complessa di precursori...»}
+\end{quote}
+
+Di fronte a testi di questo tipo, gli estrattori tradizionali falliscono poiché si trovano a dover gestire pattern linguistici per cui non sono stati addestrati:
+\begin{itemize}
+\item \textbf{Estrazione di network relazionali:} I modelli devono estrarre non una singola reazione isolata, ma un grafo interdipendente di eventi, inferendo dal testo discorsivo come le diverse entità chimiche evolvono e cambiano ruolo (da prodotto a substrato) nel corso dell'esperimento;
+\item \textbf{Variabili ambientali complesse e cicliche:} Gli estrattori attuali sono programmati per individuare condizioni statiche e puntuali (es. una singola temperatura di reazione). Nella chimica prebiotica è importante catturare parametri prolungati e oscillanti, come i \textit{wet-dry cycles} o l'irraggiamento prolungato, associandoli temporalmente alle specifiche fasi della reazione;
+\item \textbf{Catalisi eterogenea geochimica:} Ruoli non convenzionali, come l'utilizzo delle polveri meteoritiche come catalizzatori e/o reagenti, vengono spesso ignorati dai parser progettati per i solventi e i catalizzatori classici.
+\end{itemize}
+
+\section{Obiettivi e Contributi}
+
+Per superare le limitazioni degli estrattori tradizionali e rispondere alla necessità di strutturare la conoscenza prebiotica, questo elaborato si pone l'obiettivo di progettare e sviluppare un'architettura software \textit{end-to-end} per l'estrazione automatizzata delle reazioni dalla letteratura della chimica prebiotica.
+
+Invece di affidarsi a parser basati su regole o modelli NER classici, questo sistema sfrutta le capacità di comprensione del contesto e di inferenza dei \textit{Large Language Models} (LLM), istruiti specificamente per catturare la sequenzialità e la complessità relazionale della chimica prebiotica.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1\linewidth]{images/01-1_introduction_pipeline.png}
+    \caption{Architettura end-to-end della pipeline PreBioChem-Fetch.}
+    \label{fig:pipeline_overview}
+\end{figure}
+
+Nello specifico, come illustrato in figura \ref{fig:pipeline_overview}, il lavoro presenta i seguenti contributi:
+\begin{itemize}
+    \item \textbf{Costruzione di un corpus di dominio:} Sviluppo di una pipeline di scraping automatizzata tramite le API di OpenAlex per il recupero, il filtraggio ed il post-processing in formato Markdown di paper scientifici inerenti alle reazioni di sintesi prebiotiche;
+    \item \textbf{Generazione di un dataset sintetico:} Utilizzo di un modello LLM di grandi dimensioni (Qwen3.5-397B-A17B), eseguito sull'infrastruttura HPC Leonardo di Cineca \cite{turisini2023leonardopaneuropeanpreexascalesupercomputer}, come \textit{Teacher Model} per estrarre le reazioni dal corpus e generare un dataset di addestramento;
+    \item \textbf{Ottimizzazione e Fine-Tuning (Knowledge Distillation):} Addestramento di un modello più compatto ed efficiente (Qwen3-4B-Thinking) sfruttando il metodo \textit{RS-LoRA} sulle reazioni estratte.
+    \item \textbf{Database ed Interfaccia:} Progettazione e implementazione di un database relazionale per l'archiviazione strutturata delle reazioni e di un'interfaccia utente dedicata. Quest'ultima permette non solo l'esplorazione dei dati, ma anche la validazione manuale e la correzione delle estrazioni da parte di esperti di dominio, chiudendo il cerchio tra automazione e curatela umana.
+\end{itemize}
+
+\section{Struttura dell'elaborato}
+
+Il presente elaborato è strutturato come segue:
+\begin{itemize}
+    \item Il \textbf{Capitolo 2} analizza lo Stato dell'Arte, introducendo i concetti fondamentali dell'\textit{Information Extraction} testuale, le architetture LLM utilizzate ed i principi teorici della \textit{Knowledge Distillation};
+    \item Il \textbf{Capitolo 3} descrive la metodologia di raccolta dati, dettagliando le interrogazioni su OpenAlex e le tecniche di scraping e pre-processing dei documenti e la creazione della \textit{ground-truth};
+    \item Il \textbf{Capitolo 4} illustra la fase di generazione del dataset sintetico sull'infrastruttura HPC di Cineca, approfondendo le strategie di \textit{prompt engineering} ed i criteri con cui è stato scelto il modello \textit{Teacher};
+    \item Il \textbf{Capitolo 5} affronta il processo di Fine-Tuning del modello \textit{Student} con il dataset sintetico generato dal modello \textit{Teacher};
+    \item Il \textbf{Capitolo 6} definisce le metriche di valutazione in modo algebrico e fornendo elementi di interpretabilità dei punteggi;
+    \item Il \textbf{Capitolo 7} affonta i risultati sperimentali, eviscerando le capacità e le limitazioni del modello \textit{Student} dopo il fine-tuning.
+    \item Il \textbf{Capitolo 8} è dedicato alla realizzazione del database, dell'interfaccia utente e all'integrazione della pipeline;
+    \item Infine il \textbf{Capitolo 9} riassume le conclusioni del lavoro, discutendone l'impatto potenziale e tracciando la direzione dei futuri sviluppi.
+\end{itemize}

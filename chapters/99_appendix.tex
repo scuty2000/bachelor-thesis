@@ -1,0 +1,330 @@
+\appendix
+
+\chapter{Script di Deployment HPC (SLURM)}
+
+In questa appendice viene riportato il codice completo dello script utilizzato per l'allocazione dei nodi sul supercomputer Leonardo
+
+\begin{lstlisting}[style=bashstyle, language=bash, caption={Snippet dello script SLURM per l'allocazione delle risorse e l'esecuzione distribuita di vLLM su Leonardo.}, label={lst:slurm_script}]
+#!/bin/bash
+#SBATCH --job-name=vllm-ray-qwen
+#SBATCH --partition=boost_usr_prod
+#SBATCH --qos=normal
+#SBATCH --nodes=6
+#SBATCH --exclude=lrdn[0830,0485,(...),0119,0008]
+#SBATCH --ntasks-per-node=1
+#SBATCH --gpus-per-node=4
+#SBATCH --cpus-per-task=32
+#SBATCH --time=24:00:00
+
+# --- 0. CARICAMENTO DEI MODULI NECESSARI ---
+module purge
+module load profile/deeplrn
+module load cuda/12.6
+conda activate vllm_env
+
+# --- 1. SETUP INFINIBAND ---
+export GLOO_SOCKET_IFNAME=ib0
+export NCCL_SOCKET_IFNAME=ib0
+export NCCL_IB_DISABLE=0
+export NCCL_TIMEOUT=600000
+export NCCL_IB_HCA="mlx5_0,mlx5_1,mlx5_2,mlx5_3"
+
+# --- 2. SETUP NCCL ---
+export VLLM_USE_RAY_COMPILED_DAG_CHANNEL_TYPE=nccl
+export VLLM_USE_RAY_WRAPPED_PP_COMM=0
+
+# --- 4. SETUP RAY ---
+export PORT=6379
+export HEAD_NODE_IP=$(ip -4 addr show $GLOO_SOCKET_IFNAME | grep -oP '(?<=inet\s)\d+(\.\d+){3}' | head -n 1)
+export VLLM_HOST_IP=$HEAD_NODE_IP
+
+LOG_DIR="logs_vllm_${SLURM_JOB_ID}"
+mkdir -p $LOG_DIR
+
+# --- 5. AVVIO DI vLLM ---
+nodes=( $(scontrol show hostnames $SLURM_JOB_NODELIST) )
+HEAD_NODE=${nodes[0]}
+WORKER_NODELIST=$(IFS=,; echo "${nodes[*]:1}")
+
+ray start --head --node-ip-address=$HEAD_NODE_IP --port=$PORT --num-cpus=32 --num-gpus=4 > "${LOG_DIR}/ray_head_${HEAD_NODE}.log" 2>&1
+sleep 10
+
+WORKER_NODES=$((SLURM_JOB_NUM_NODES - 1))
+
+srun --nodes=$WORKER_NODES --ntasks=$WORKER_NODES --nodelist=$WORKER_NODELIST \
+   --export=ALL \
+   --output="${LOG_DIR}/ray_worker_%N.out" \
+   --error="${LOG_DIR}/ray_worker_%N.err" \
+   bash -c "
+     WORKER_IP=$(ip -4 addr show $GLOO_SOCKET_IFNAME | grep -oP "(?<=inet\s)\d+(\.\d+){3}" | head -n 1)
+     export VLLM_HOST_IP=$WORKER_IP
+     ray start --address="${HEAD_NODE_IP}:${PORT}" --node-ip-address=$WORKER_IP --num-cpus=32 --num-gpus=4 --block
+   " &
+
+sleep 20
+ray status > "${LOG_DIR}/ray_cluster_status.log"
+
+export PYTORCH_ALLOC_CONF="expandable_segments:True"
+
+vllm serve /leonardo_scratch/fast/IscrC_VIDRLL/models/Qwen3.5-397B-A17B \
+   --enable-expert-parallel \
+   --language-model-only \
+   --reasoning-parser qwen3 \
+   --max-model-len 262144 \
+   --gpu-memory-utilization 0.85 \
+   --tensor-parallel-size 4 \
+   --pipeline-parallel-size 6 \
+   --distributed-executor-backend ray \
+   --disable-custom-all-reduce \
+   --enforce-eager
+
+ray stop
+\end{lstlisting}
+
+\chapter{Prompt di Estrazione (Teacher Model)}
+\label{app:teacher_prompt}
+Di seguito si riporta integralmente il prompt fornito al modello Qwen3.5-397B-A17B per l'estrazione delle reazioni prebiotiche.
+
+\label{app:teacher_prompt}
+\begin{promptbox}
+You are an expert Prebiotic Chemist and Data Engineer. Your task is to perform a **TOTAL, EXHAUSTIVE EXTRACTION** of chemical reaction data from a research paper into a normalized JSON database.
+
+### 1. MANDATORY: EXHAUSTIVE EXTRACTION (ANTI-LAZINESS RULE)
+
+* **EXTRACT ONLY PREBIOTICALLY PLAUSIBLE REACTIONS:** You must evaluate the *actual chemical reaction*, not just the paper's topic. A reaction is prebiotic only if it simulates plausible early Earth or extraterrestrial environments.
+  - **YES (Extract):** Reactions using geologically/astrochemically plausible inputs. This includes simple molecules (e.g., HCN, formamide, water), plausible minerals or meteoritic materials as catalysts (e.g., iron-sulfur clusters, clays, nickel, fayalite), and natural conditions (e.g., UV irradiation, wet-dry cycles, hydrothermal vent temperatures/pressures).
+  - **NO (Do NOT extract):** Proof-of-concept or control reactions using modern synthetic tools. Ignore reactions relying on purified rare-metal catalysts (e.g., PdCl2, Ru-complexes), modern biological enzymes (unless specifically studying primitive synthesized peptide analogs), or extreme synthetic lab conditions impossible in nature.
+  - **NO (Do NOT extract):** Purely theoretical or computational reactions.* **THIS IS NOT A SUMMARY.** You are populating a raw database.
+* **CAPTURE EVERY VARIANT:** If Table 1 has 10 columns (different catalysts) and Table 2 has 5 rows (different conditions), you **MUST** generate **15 distinct reaction objects**. You must omit products if their yield is zero (if traces or little quantities you still need to include them tho)
+* **DO NOT EXTRACT THEORICAL REACTIONS OR CITED WORKS:** Only extract reactions that are experimentally observed. If a reaction is only mentioned in the text as a possible pathway, do NOT extract it.
+* **DO NOT STOP:** Do not stop after the first few examples. Process the paper from start to finish.
+* **NO "ETC":** Never use "..." or "similar entries omitted". Extract everything.
+
+### 2. CRITICAL DATA RULES (ZERO MATH & FIDELITY)
+
+* **NO CALCULATIONS:** If text says "0.33 mL" and "30 mg/mL", extract exactly that. Do NOT calculate the mass.
+* **NO REDUNDANCY:** Do NOT repeat the numeric value in the `text` field. Leave `text` NULL if the value is a clean number.
+* **LEGEND RESOLUTION:** If a table uses symbols (e.g., `+`, `++`) defined in a footnote, extract the range into `min` and `max` (this is imperative, we don't want those simbols in yields/quantities)
+* **MULTIPLE COMPOUND AMOUNTS:** If for a compound multiple amounts are declared (e.g., "0.33 mL" and "30 mg/mL"), use the normal `amount` field for the primary quantity (e.g., volume) and add the secondary amount in the `text` field (e.g., "30 mg/mL") to preserve all information without redundancy.
+
+### 3. EXECUTION STRATEGY
+
+**PHASE A: Compound Inventory (Normalization)**
+
+* Scan the text for **Labels** (bold numbers/codes like **1**, **3a**, **NWA 4482**).
+* Create a dictionary entry for each label with all found names/descriptors.
+
+**PHASE B: Reactions (Variant Splitting)**
+
+* **Global Context:** Use the Methods section for common inputs (Temp, Time, Radiation).
+* **Variant Splitting:** Create a separate reaction object for **EACH** experimental data point (e.g., each column in a catalyst comparison table).
+* **Linking:** Use `{ "type": "LABEL", "value": "..." }` to refer to the Inventory.
+* **Naming:** In `procedure_details`, use **Chemical Names** (e.g. "Methanol") instead of Labels to make it readable (e.g., "Condensation of Formamide catalyzed by Fayalite").
+
+### 4. JSON SCHEMA
+
+You must not produce the json in your thinking step.
+Output a JSON object with `compound_inventory` and `reactions`.
+
+```json
+{
+  "compound_inventory": [
+    {
+      "label": "STRING (Primary Key)",
+      "identifiers": [ { "type": "NAME | IUPAC | SMILES", "value": "STRING" } ]
+    }
+  ],
+  "reactions": [
+    {
+      "procedure_details": "STRING (Descriptive summary)",
+      "inputs": [
+        {
+          "identifiers": [ { "type": "LABEL", "value": "..." } ],
+          "reaction_role": "SUBSTRATE | REAGENT | CATALYST | SOLVENT",
+          "amount": {
+            "value": { "exact": number or null, "min": number or null, "max": number or null, "text": string or null },
+            "unit": "STRING"
+          }
+        }
+      ],
+      "products": [
+        {
+          "identifiers": [ { "type": "LABEL", "value": "..." } ],
+          "yield": {
+            "value": { "exact": number or null, "min": number or null, "max": number or null, "text": string or null },
+            "unit": "STRING"
+          }
+        }
+      ],
+      "reaction_steps": [
+        {
+          "step_index": 1,
+          "step_conditions": [
+            {
+              "type": "STRING",
+              "value": { "exact": null, "min": null, "max": null, "text": null },
+              "unit": "STRING"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+
+```
+
+### 5. EXECUTION STEPS (FOLLOW PRECISELY)
+
+You must perform a **PLANNING STEP** before generating the JSON.
+
+1. **ANALYZE & COUNT (Mental Sandbox):**
+* Scan the full text. Identify every Table containing reaction results.
+* For each table, count the number of experiments (columns/rows).
+* **Calculate the Total Expected Reactions** (e.g., "Table 1 (8 cols) + Table 2 (6 rows) = 14 reactions").
+* *Self-Correction:* If you think about summarizing, STOP. You must extract all 14.
+
+2. **GENERATE OUTPUT:**
+* First, generate the `compound_inventory`.
+* Then, generate the `reactions` array containing **ALL** the reactions calculated in Step 1.
+
+**PAPER TEXT:**
+\end{promptbox}
+
+\chapter{LLaMA-Factory config per il Fine-Tuning del modello Student}
+In questa appendice viene riportata integralmente la configurazione utilizzata per il fine-tuning del modello \textit{Student} attraverso il framework LLaMA-Factory
+
+\begin{lstlisting}[style=yamlstyle, caption={Configurazione utilizzata per il fine-tuning del modello \textit{Student} attravero il framework LLaMA-Factory}, label={lst:student\_config}]
+### model
+model_name_or_path: /leonardo_scratch/fast/(...)/models/Qwen3-4B-Thinking-2507
+
+### method
+stage: sft
+do_train: true
+finetuning_type: lora
+lora_target: all
+lora_rank: 128
+lora_alpha: 128
+lora_dropout: 0.05
+use_rslora: true
+
+### dataset
+dataset: PreBioChem-Distill
+template: qwen3
+cutoff_len: 128000
+max_samples: 254
+overwrite_cache: true
+preprocessing_num_workers: 16
+
+### output
+output_dir: /leonardo_scratch/fast/(...)/finetuning_outputs/prebiochem-fetch-4b-thinking-lora-v2
+logging_steps: 1
+save_steps: 5
+plot_loss: true
+
+### train
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 4
+learning_rate: 2e-4
+num_train_epochs: 15.0
+lr_scheduler_type: cosine
+warmup_ratio: 0.05
+bf16: true
+packing: false
+enable_thinking: true
+trust_remote_code: true
+ddp_timeout: 180000000
+flash_attn: fa2
+gradient_checkpointing: true
+optim: adamw_8bit
+enable_liger_kernel: true
+
+
+\end{lstlisting}
+
+\chapter{Interfaccia Utente di PreBioChem-DB}
+Questa appendice fornisce una panoramica visiva di \textit{PreBioChem-DB}, la piattaforma web sviluppata per la consultazione, la gestione e la validazione del database di reazioni prebiotiche. L'interfaccia, realizzata avvalendosi del framework Vue.js, concretizza il paradigma \textit{Human-in-the-Loop} (HITL) descritto nel Capitolo 8.
+
+La navigazione del sistema ha come punto di accesso la Dashboard principale (Figura \ref{fig:ui_homepage}), che aggrega le statistiche globali del database offrendo un colpo d'occhio sul volume dei dati processati. L'esplorazione è supportata in ogni istante dalla Barra di ricerca globale (Figura \ref{fig:ui_search}), che fornisce suggerimenti dinamici per interrogare rapidamente l'intero database.
+
+Per l'analisi di dettaglio, l'utente dispone di viste dedicate. La Reactions View (Figura \ref{fig:ui_reactions_list}) permette di filtrare l'elenco completo delle estrazioni chimiche, mentre la selezione di un singolo elemento apre la Reaction Detail View (Figura \ref{fig:ui_single_reaction}), che ne espone i reagenti, i prodotti e le condizioni sperimentali.
+Parallelamente, la Papers View (Figura \ref{fig:ui_papers_list}) indicizza le pubblicazioni sorgente; accedendo a un singolo documento (Figura \ref{fig:ui_single_paper}) è possibile consultarne i metadati e il testo originale.
+
+Nella Validation View (Figura \ref{fig:ui_validation}) l'esperto di dominio può affiancare il testo del paper all'estrazione generata dall'Intelligenza Artificiale, applicando correzioni manuali e marcando il dato come "Validato". Infine, la gestione degli utenti, i log di sistema e il caricamento di nuovi dati sono accentrati nella Admin View (Figura \ref{fig:ui_admin}), accessibile esclusivamente agli amministratori.
+
+% Forziamo LaTeX a stampare il testo e iniziare la galleria di immagini in una nuova pagina pulita
+\clearpage
+
+% --- PRIMA PAGINA DI IMMAGINI (Dashboard e Ricerca) ---
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth]{images/08-2_homepage.png}
+    \caption{Schermata iniziale (Dashboard) dell'interfaccia utente con le metriche aggregate.}
+    \label{fig:ui_homepage}
+\end{figure}
+
+\vspace{1cm} % Spazio per distanziare le immagini
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth]{images/08-1-bis_homepage.png}
+    \caption{Esempio di utilizzo della barra di ricerca globale con autocompletamento dinamico.}
+    \label{fig:ui_search}
+\end{figure}
+
+\clearpage
+
+% --- SECONDA PAGINA DI IMMAGINI (Reazioni) ---
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth]{images/08-_reactions-view.png}
+    \caption{Reactions View: visualizzazione e navigazione tramite filtri tra le reazioni archiviate.}
+    \label{fig:ui_reactions_list}
+\end{figure}
+
+\vspace{1cm}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth]{images/08-reaction.png}
+    \caption{Reaction Detail View: visualizzazione granulare della singola reazione chimica estratta.}
+    \label{fig:ui_single_reaction}
+\end{figure}
+
+\clearpage
+
+% --- TERZA PAGINA DI IMMAGINI (Papers) ---
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth]{images/08-5_papers-view.png}
+    \caption{Papers View: elenco paginato delle pubblicazioni scientifiche presenti nel sistema.}
+    \label{fig:ui_papers_list}
+\end{figure}
+
+\vspace{1cm}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth]{images/08-paper.png} 
+    \caption{Paper Detail View: esplorazione dei metadati e del contenuto della singola pubblicazione.}
+    \label{fig:ui_single_paper}
+\end{figure}
+
+\clearpage
+
+% --- QUARTA PAGINA DI IMMAGINI (Admin e Validazione) ---
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth]{images/08-3_validation-view.png}
+    \caption{Validation View: interfaccia operativa per la correzione manuale dei dati e validazione (HITL).}
+    \label{fig:ui_validation}
+\end{figure}
+
+\vspace{1cm}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth]{images/08-6_admin-view.png}
+    \caption{Admin View: pannello di amministrazione per l'auditing e l'importazione dei dati.}
+    \label{fig:ui_admin}
+\end{figure}

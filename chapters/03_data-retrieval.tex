@@ -1,0 +1,84 @@
+\chapter{Raccolta Dati e Costruzione del Corpus}
+La costruzione di un dataset sintetico di alta qualità ha come prerequisito fondamentale la disponibilità di un corpus documentale altamente specifico e ben formattato. In questo capitolo viene presentata la metodologia di \textit{retrieval} progettata per alimentare la pipeline di \textit{PreBioChem-Fetch}. Il processo si articola in tre macro-fasi: la definizione di criteri di ricerca euristici tramite un database di metadati per il filtraggio semantico e temporale delle pubblicazioni, lo sviluppo di scraper automatizzati per il recupero del full-text dei paper ed infine le tecniche di normalizzazione testuale per la conversione dei documenti grezzi in Markdown.
+
+\section{Selezione delle fonti e interrogazione di OpenAlex}
+La prima fase per la costruzione del corpus testuale ha richiesto l'individuazione di una sorgente bibliografica vasta, interrogabile programmaticamente e ricca di metadati. A tale scopo è stato selezionato OpenAlex \cite{priem2022openalexfullyopenindexscholarly}, un catalogo globale e open-source di letteratura accademica nato per sostituire il dismesso \textit{Microsoft Academic Graph} (MAG).
+
+A livello architetturale, OpenAlex modella il panorama scientifico come un grafo diretto eterogeneo composto da cinque entità principali interconnesse: opere (\textit{works}), autori, fonti di pubblicazione (\textit{sources}), istituzioni e concetti. Oltre a indicizzare un patrimonio di circa 209 milioni di opere scientifiche, il sistema associa a ciascun nodo identificatori esterni canonici (come il DOI per i paper o l'ORCID per i ricercatori), garantendo un'altissima interoperabilità.
+
+La scelta di questo strumento è stata strategica per le esigenze di \textit{PreBioChem-Fetch}, poiché distribuendo i propri dati in modo completamente gratuito, OpenAlex offre un'API RESTful che agevola l'acquisizione massiva dei dati consentendo di costruire il corpus senza la necessità di affidarsi a database proprietari.
+
+L'obiettivo dell'interrogazione non è solamente il recupero degli articoli generici inerenti alla chimica prebiotica, ma isolare esclusivamente quelle pubblicazioni che contengono al loro interno descrizioni operative di esperimenti, procedure e sintesi chimiche. La query testuale, legata al titolo, abstract e, nel caso dei testi open-access, al testo completo, è stata costruita operando una ricerca basata su keyword mirate:
+
+\begin{center}
+    \texttt{(synthesis OR procedure) AND ("results and discussion" OR "methods")}
+\end{center}
+
+La ratio alla base di questa query è duplice:
+\begin{itemize}
+    \item Il blocco ``\textit{(synthesis OR procedure)}'' assicura che il documento affronti (o citi) la manipolazione o la preparazione di composti chimici;
+    \item Il blocco ``\textit{("results and discussion" OR "methods")}'' vincola la presenza delle tipiche sezioni strutturali in cui i ricercatori descrivono discorsivamente i \textit{pathway} di reazione e le condizioni sperimentali.
+\end{itemize}
+
+Oltre al filtro semantico sul testo, l'estrazione tramite API è stata circoscritta applicando i seguenti parametri sui metadati:
+\begin{itemize}
+    \item \textbf{Tipologia:} Limitato ad ``article'', per escludere a priori formati che sicuramente non espongono procedure sperimentali nella loro interezza, come ad esempio libri e review;
+    \item \textbf{Topic:} Si sfrutta la categorizzazione di OpenAlex per circoscrivere i paper al concetto di ``\textit{Origins and Evolution of Life}'', restringendo il dominio alla sola area prebiotica;
+    \item \textbf{Filtro temporale:} Impostato per recuperare la letteratura pubblicata successivamente al 2005, per garantire la presenza del testo digitalizzato;
+    \item \textbf{Editore:} La ricerca è limitata a un sottoinsieme di editori scientifici di rilievo, specificamente ``\textit{Wiley}'', ``\textit{Royal Society of Chemistry}'' e ``\textit{Taylor \& Francis}'', poiché permettono di accedere ai testi completi degli articoli in formati machine-readable ed hanno una policy permissiva sul \textit{Text and Data Mining} (TDM).
+\end{itemize}
+
+È importante sottolineare come l'insieme di questi parametri, unito alla disponibilità del full-text, sia stato calibrato per risultare volutamente non eccessivamente restrittivo. Questa scelta progettuale risponde a una precisa necessità legata all'addestramento del modello \textit{Student}.
+
+Un filtraggio troppo aggressivo avrebbe prodotto un dataset composto esclusivamente da articoli ricchi di reazioni esplicite. Tuttavia, affinché il fine-tuning del modello si riveli efficace anche nel discriminare l'assenza di reazioni, e quindi limitare il rischio di allucinazioni e di reazioni inventate, è fondamentale includere nel corpus anche degli esempi negativi, ovvero articoli che, pur parlando di origini della vita e contenendo parole chiave metodologiche, non presentano al loro interno vere e proprie procedure sperimentali estraibili.
+
+\section{Pipeline di Scraping e Normalizzazione}
+L'output generato dall'interrogazione di OpenAlex fornisce un elenco strutturato di metadati, tra cui il DOI (\textit{Digital Object Identifier}), che agisce come chiave primaria per identificare univocamente l'articolo di ricerca. Il passo successivo richiede di recuperare in modo automatico il testo integrale (full-text) dell'articolo e la sua successiva normalizzazione in un formato facilmente interpretabile da un LLM.
+
+Per assolvere a questo compito è stata sviluppata all'interno di \textit{PreBioChem-Fetch} una pipeline di scraping e normalizzazione divisa in due stadi sequenziali, come illustrato in figura \ref{fig:scraping_pipeline}: l'acquisizione del documento grezzo e la conversione in formato Markdown.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1\linewidth]{images/03-1_scraping-pipeline.png}
+    \caption{Flowchart della pipeline di acquisizione e normalizzazione dei documenti in formato Markdown.}
+    \label{fig:scraping_pipeline}
+\end{figure}
+
+\subsection{Fetching del testo grezzo}
+Sfruttando le policy permissive sul TDM dei publisher selezionati (Wiley, Royal Society of Chemistry e Taylor \& Francis), è stato realizzato uno scraper basato sulla libreria \texttt{Selenium} che utilizza il DOI per risolvere l'URL canonico della pubblicazione e scaricare la pagina web contenente l'articolo. 
+
+L'utilizzo di un browser headless si è reso strettamente necessario poiché i portali degli editori generano il contenuto della pagina web dinamicamente tramite JavaScript, e l'uso di una semplice richiesta HTTP produrrebbe un DOM (\textit{Document Object Model}) incompleto.
+
+L'obiettivo di questa fase è recuperare la versione HTML (o XML) dei documenti, preferendola nettamente al formato PDF. Quest'ultimo infatti è un formato orientato esclusivamente alla presentazione visiva e non alla semantica strutturale. L'estrazione testuale da PDF richiede l'impiego di pipeline di OCR (\textit{Optical Character Recognition}) o parser visivi che, seppur moderni ed addestrati specificamente su letteratura scientifica, faticano a produrre output testuali puliti. Questi sistemi introducono frequentemente artefatti, interruzioni di riga e di pagina arbitrarie e perdita di continuità logica tra i blocchi di testo.
+
+Tale criticità risulta evidente quando si affrontano le strutture tabellari. Nella letteratura chimica, i risultati degli esperimenti vengono tipicamente condensati in tabelle complesse caratterizzate da header multipli o annidati, ampiamente utilizzate dagli autori per raggruppare reazioni parallele e caratterizzarne le variazioni (ad esempio l'impiego di differenti catalizzatori, solventi o gradienti termici). I sistemi di estrazione da PDF tendono a collassare queste griglie bidimensionali in stringhe lineari, distruggendo irreparabilmente l'allineamento relazionale tra riga e colonna. Al contrario l'XML nativo fornito dall'editore preserva intrinsecamente l'albero DOM, garantendo non solo la sequenzialità logica dei paragrafi, ma anche l'integrità strutturale dei dati tabellari.
+
+\subsection{Normalizzazione in Markdown}
+Nonostante HTML ed XML offrano una struttura gerarchica chiara, non sono il formato ideale per essere passato direttamente come input nella finestra di contesto di un LLM. Questi infatti sono saturi di ``rumore'' per via di tag di stile, script, elementi di navigazione e multimediali che non contengono informazioni relative alla pubblicazione. Utilizzarli direttamente presenta due criticità principali:
+\begin{itemize}
+    \item \textbf{Spreco di token:} I caratteri di formattazione HTML/XML consumerebbero inutilmente gran parte della \textit{context window} del modello, riducendo lo spazio disponibile per il ragionamento e rallentando drasticamente i tempi di inferenza;
+    \item \textbf{Distrazione dell'attenzione:} Il meccanismo di Self-Attention dell'LLM verrebbe ``distratto'' dalla necessità di interpretare la sintassi web anziché concentrarsi sulla semantica della reazione chimica.
+\end{itemize}
+
+Per risolvere questo problema, la pipeline implementa uno step di pulizia e traduzione dall'HTML/XML al formato Markdown. Tramite l'impiego di librerie di parsing (come \texttt{BeautifulSoup}), l'albero DOM viene analizzato per estrarre solamente i nodi contenenti il corpo dell'articolo. Questo contenuto viene poi convertito in sintassi Markdown, mantenendo inalterata la gerarchia semantica iniziale:
+\begin{itemize}
+    \item I titoli delle sezioni (es. \texttt{<h1>}) diventano header Markdown (\texttt{\#} o \texttt{\#\#}) mantenendo il contesto specifico del paragrafo;
+    \item Gli elementi di stile del testo (es. testo in grassetto/corsivo) vengono preservati;
+    \item Le tabelle vengono anch'esse conservate senza alterarne la forma, appiattendo gli header multipli ma conservandone la gerarchia;
+    \item I tag multimediali (come le figure) vengono rimossi per incompatibilità con il text-input richiesto, ma il testo delle didascalie viene preservato essendo spesso ricco di parametri sperimentali;
+    \item Vengono rimosse sezioni ricche di testo che non contengono dati di reazioni, come la Bibliografia e i Ringraziamenti.
+\end{itemize}
+
+Il risultato finale di questo step è la trasformazione del testo HTML/XML grezzo in un documento di testo pulito, leggero, semanticamente coerente ed ottimizzato per massimizzare le performance estrattive dei modelli nelle fasi successive.
+
+\section{Composizione finale del Corpus}
+L'esecuzione sequenziale dell'interrogazione tramite OpenAlex e della successiva pipeline di scraping e normalizzazione ha permesso di generare il corpus documentale definitivo. Questo insieme di dati testuali in formato Markdown costituisce l'input primario per le successive fasi di \textit{Information Extraction} basate su LLM.
+
+Nello specifico, la pipeline ha elaborato con successo un set iniziale di 300 pubblicazioni scientifiche complete. Questi documenti costituiscono il bacino di estrazione (dati non annotati) che verrà sottoposto all'analisi del modello \textit{Teacher} per la generazione automatizzata del dataset sintetico di addestramento, come verrà dettagliato nel capitolo successivo.
+
+\subsection{Costruzione della Ground Truth}
+In un'architettura di Machine Learning, ed in particolare nel contesto del Fine-Tuning e della Knowledge Distillation, è imperativo isolare un sottoinsieme di dati per valutare in modo oggettivo le performance del modello finale (\textit{Student}). Se il modello venisse valutato sugli stessi dati usati per il suo addestramento, le metriche risulterebbero viziate da un forte bias, rendendo impossibile stimare la reale capacità di generalizzazione del sistema o quantificare le eventuali allucinazioni ereditate.
+
+Per ovviare a questo problema metodologico, 50 paper sono stati preventivamente isolati dal corpus principale e separati dai dati della fase di addestramento, nella quale contiamo quindi 250 pubblicazioni. Questo sottoinsieme è stato estratto effettuando random sampling (con seed per riproducibilità), accertandosi che vi fossero presenti anche esempi negativi (ovvero articoli che non contengono procedure estraibili). Successivamente è stato sottoposto ad un rigoroso processo di curatela manuale: i documenti sono stati letti e validati per estrarre con precisione le reti di reazioni prebiotiche in essi contenute, mappando fedelmente il ruolo di ciascuna entità chimica (substrato, reagente, prodotto) e le relative condizioni ambientali (temperature, variazioni di pressione, cicli di irraggiamento).
+
+Questo set di 50 articoli costituisce a tutti gli effetti la Ground Truth (verità di base) del progetto. Esso fungerà da gold standard: le reazioni estratte in modo automatizzato dal modello \textit{Student} verranno confrontate algoritmicamente contro questa base annotata manualmente, permettendo di calcolare metriche quantitative rigorose che saranno affrontate successivamente, certificando in modo empirico l'affidabilità della pipeline di estrazione sviluppata.

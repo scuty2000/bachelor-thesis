@@ -1,0 +1,48 @@
+\chapter{Sviluppo di PreBioChem-DB}
+La disponibilità del modello addestrato apre la possibilità di effettuare estrazioni massive da vasti corpus documentali generando grandi quantità di dati. Tuttavia, affinché queste informazioni diventino concretamente fruibili per la comunità scientifica, è necessaria un'infrastruttura software che permetta l'indicizzazione e la revisione dei dati estratti.
+
+Per rispondere a questa esigenza è stata progettata e sviluppata PreBioChem-DB, una piattaforma web full-stack dedicata alla gestione, esplorazione e validazione del database di chimica prebiotica. Questo capitolo illustra l'architettura del database relazionale, le strategie di normalizzazione del dato sintetico e lo sviluppo dell'interfaccia utente basata sul paradigma \textit{Human-In-The-Loop} (HITL).
+
+Nell'appendice D sono riportate delle istantanee dell'interfaccia.
+
+\section{Architettura del Database}
+La prima fase ha riguardato la persistenza dei dati. Il formato JSON prodotto dal modello è per sua natura gerarchico ed annidato, ottimale per il trasferimento delle informazioni ma inefficace per l'esecuzione di query complesse.
+
+Si è reso quindi necessario progettare un processo di normalizzazione per convertire gli oggetti JSON in uno schema relazionale rigoroso illustrato in figura \ref{fig:uml}. Come DBMS è stato scelto SQLite. Questa scelta architetturale è motivata dalla natura del progetto, essendo serverless, leggero e racchiuso in un singolo file, garantendo la massima portabilità dell'applicativo.
+
+\subsection{Lo Schema Relazionale}
+Il database è stato modellato in forma normale per eliminare le ridondanze, secondo il seguente schema:
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1\linewidth]{images/08-1_uml-diagram.png}
+    \caption{Schema UML del database PreBioChem-DB.}
+    \label{fig:uml}
+\end{figure}
+
+\newpage
+\begin{itemize}
+    \item \textbf{\texttt{papers}:} Archivia i metadati della pubblicazione (DOI, titolo), il testo grezzo in Markdown, il percorso locale del PDF ed un flag di visibilità (\texttt{private}) per gestire documenti protetti da copyright;
+    \item \textbf{\texttt{reactions}:} Ogni reazione è collegata tramite Foreign Key al proprio articolo di origine (\texttt{paper\_id}) e conserva in formato JSON l'inventario locale delle molecole (\texttt{compound\_inventory\_json}) per mantenere traccia del processo di risoluzione delle entità;
+    \item \textbf{\texttt{substances} e \texttt{reaction\_substances}:} Per disaccoppiare l'identità chimica dal suo ruolo nella reazione, le molecole vengono censite nella tabella \texttt{substances}. La tabella ponte \texttt{reaction\_substances} implementa la reazione molti-a-molti, associando a ciascuna sostanza in una data reazione il suo ruolo specifico (\texttt{SUBSTRATE}, \texttt{REACTANT}, \texttt{PRODUCT}, \texttt{CATALYST}, \texttt{SOLVENT}), le quantità espresse come range (\texttt{amount\_min}, \texttt{amount\_max}, \texttt{amount\_unit}) e le eventuali rese percentuali;
+    \item \textbf{\texttt{reactions\_steps} e \texttt{step\_conditions}:} Per mappare la sequenzialità temporale dell'esperimento, le reazioni sono suddivise in più indici procedurali (\texttt{reactions\_steps}), a ciascuno dei quali sono associate le condizioni ambientali (temperatura, pressione, sorgenti energetiche) estrapolate dal testo.
+\end{itemize}
+
+\section{Human-In-The-Loop e Interfaccia Utente}
+Come discusso nel capitolo 7, pur ottenendo ottime prestazioni, l'estrazione tramite LLM è soggetta a limitazioni intrinseche (come il \textit{Chunking Mismatch}). Per colmare questo gap verso la precisione richiesta dalla ricerca chimica, PreBioChem-DB è stato progettato seguendo il paradigma \textit{Human-In-The-Loop} (HITL).
+
+L'interfaccia non si limita a visualizzare i dati, ma funge da strumento di correzione e validazione dei dati estratti automaticamente. La logica del backend, sviluppato in Go, espone un set di endpoint RESTful consumati da un'interfaccia frontend sviluppata come Single Page Application avvalendosi di \texttt{Vue.js 3}, \texttt{Vue Router} e \texttt{Axios}.
+
+\subsection{Validation View}
+L'implementazione funzionale del paradigma HITL risiede nella \texttt{Validation View} (figura \ref{fig:validation_view}. All'interno di questa schermata, il validatore (esperto di chimica prebiotica) può ispezionare le reazioni ``auto-estratte'' da PreBioChem-4B affiancate dal testo del paper ed il suo PDF. Qualora il modello abbia commesso imprecisioni (ad esempio fallendo nel risolvere un ``prodotto di Cannizzaro'' nei composti a cui fa riferimento), il validatore può modificare i reagenti, correggere le quantità e gli step della reazione, ed infine marcare la reazione come validata.
+
+A livello di database, questa operazione aggiorna la colonna \texttt{source\_type} della tabella \texttt{reactions} (passando da \texttt{Auto} a \texttt{Validated}) e registra il timestamp e l'ID del validatore. Questo meccanismo è fondamentale per poter, in futuro, avere una Ground Truth di altissima qualità per eseguire ulteriori cicli di fine-tuning del modello, innescando un ciclo di miglioramento continuo (\textit{Active Learning}).
+
+\section{Navigazione e Gestione degli Accessi}
+Per garantire l'usabilità e la sicurezza della piattaforma, PreBioChem-DB implementa un sistema di \textit{Role-Based Access Control} (RBAC) e diverse viste applicative ottimizzate dal punto di vista della \textit{User Experience} (UX):
+
+\begin{itemize}
+    \item \textbf{Dashboard e Ricerca Globale:} La \texttt{DashboardView} offre metriche aggregate in tempo reale (numero di articoli caricati, ratio tra reazioni auto-estratte e validate). La barra di ricerca, persistente nel layout globale, supporta l'auto-completamento mostrando all'utente possibili match con composti (specificandone il ruolo), condizioni sperimentali, ed i titoli delle pubblicazioni, permettendo un'interrogazione semantica della base di dati;
+    \item \textbf{Visualizzazione Granulare:} Tramite le viste \texttt{PaperDetailView} per i paper e \texttt{ReactionDetailView} per le reazioni l'utente può espandere le informazioni della singola pubblicazione o della singola reazione.
+    \item \textbf{Gestione Amministrativa:} L'accesso alle operazioni di modifica è regolato tramite un sistema di gestione degli accessi. Le password degli utenti sono crittografate nel database tramite algoritmo BCrypt. L'applicativo prevede due ruoli distinti: \texttt{Validator} (abilitato solamente alla modifica e validazione delle reazioni) e \texttt{Admin}.
+\end{itemize}

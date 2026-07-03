@@ -1,0 +1,147 @@
+\documentclass[oneside, binding=0.6cm, italian]{sapthesis}
+
+\usepackage{microtype}
+\usepackage[italian]{babel}
+\usepackage{parskip}
+\usepackage{hyperref}
+\usepackage{rotating}
+\usepackage{makecell}
+\usepackage{multirow}
+\usepackage{listings}
+% \usepackage{color}
+\usepackage{xcolor}
+\usepackage{float}
+
+\usepackage{footnote}
+\makesavenoteenv{tabular}
+\makesavenoteenv{table}
+
+\lstdefinestyle{bashstyle}{
+    backgroundcolor=\color{black!5},   % Sfondo grigio chiarissimo
+    commentstyle=\color{green!60!black}, % Commenti verdi
+    keywordstyle=\color{blue},         % Parole chiave blu
+    stringstyle=\color{orange},        % Stringhe arancioni
+    basicstyle=\ttfamily\footnotesize, % Font monospazio piccolino
+    breaklines=true,                   % Va a capo in automatico se la riga è lunga
+    captionpos=b,                      % Didascalia in basso
+    numbers=left,                      % Numeri di riga a sinistra
+    numberstyle=\tiny\color{gray},     % Stile dei numeri di riga
+    frame=single,                      % Cornice attorno al codice
+    showstringspaces=false             % Nasconde i fastidiosi spazi nelle stringhe
+}
+
+\lstdefinelanguage{yaml}{
+  keywords={true,false,null,y,n},
+  keywordstyle=\color{blue}\bfseries,
+  basicstyle=\ttfamily\footnotesize,
+  sensitive=false,
+  comment=[l]{\#},
+  commentstyle=\color{green!60!black},
+  stringstyle=\color{black}, % Le stringhe/chiavi restano nere di base
+  % Gestiamo i numeri e i valori dopo i due punti
+  moredelim=[s][\color{orange}]{\ :\ }{\ }, 
+  % Questo colora di arancione tutto ciò che sta tra " : " e uno spazio
+}
+
+\lstdefinestyle{yamlstyle}{
+    language=yaml,
+    backgroundcolor=\color{black!5},   
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,                   
+    captionpos=b,                      
+    numbers=left,                      
+    numberstyle=\tiny\color{gray},     
+    frame=single,                      
+    showstringspaces=false,
+    % Rimosso il 'literate' che causava il problema dei numeri nelle parole
+    literate=
+     {:}{{{\color{blue}:}}}{1}
+     {-}{{{\color{blue}-}}}{1}
+}
+
+\usepackage{tcolorbox}
+\tcbuselibrary{listings, breakable}
+
+% Definiamo un ambiente "promptbox" pulito ed elegante
+\newtcblisting{promptbox}{
+    breakable,                     % Permette al box di spezzarsi su più pagine
+    colback=gray!4,                % Sfondo grigio chiarissimo (quasi bianco)
+    colframe=gray!50,              % Bordo grigio neutro e non invadente
+    boxrule=0.5pt,                 % Spessore del bordo elegantissimo
+    arc=2pt,                       % Angoli appena smussati
+    listing only,                  % Dice a LaTeX: "Non interpretare il testo qui dentro!"
+    listing options={
+        basicstyle=\ttfamily\footnotesize\linespread{1.15}, % Font monospazio e interlinea ariosa
+        breaklines=true,           % A capo automatico se la riga è lunga
+        breakatwhitespace=true,
+        columns=fullflexible,      % Allineamento perfetto
+        keepspaces=true,
+        showstringspaces=false
+    }
+}
+
+\lstdefinestyle{jsonstyle}{
+    backgroundcolor=\color{black!5},
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    captionpos=b,
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    frame=single,
+    showstringspaces=false,
+    stringstyle=\color{blue},          % Le chiavi e i valori stringa in blu
+    commentstyle=\color{gray}\itshape, % Eventuali commenti (non standard in json, ma utili)
+    keywordstyle=\color{red!70!black}\bfseries, % True/False/Null in rosso
+    morestring=[b]",                   % Gestione rigorosa delle virgolette doppie
+    morekeywords={true, false, null}   % Evidenzia i booleani
+}
+
+\title{Knowledge Distillation e Fine-Tuning di Large Language Models per l'estrazione di reazioni di chimica prebiotica}
+\author{Luca Scutigliani}
+\IDnumber{1914401}
+\course{Corso di Laurea in Informatica (L-31)}
+\courseorganizer{Facoltà di Ingegneria dell'Informazione, Informatica e Statistica}
+\AcademicYear{2025/2026}
+\advisor{Prof.ssa Tiziana Castrignanò}
+\customadvisorlabel{Relatrice}
+\copyyear{2026}
+\versiondate{\today}
+\authoremail{scutigliani.1914401@studenti.uniroma1.it}
+
+\examdate{31 Marzo 2026} % Inserisci la data esatta della discussione
+
+\examiner{Prof. Paolo Bottoni}
+\examiner{Prof. Alessandro Mei}
+\examiner{Dott. Danilo Francati}
+
+\begin{document}
+
+\frontmatter
+\maketitle
+
+\dedication{A nonno Gino.\\ Ovunque tu sia, spero tu sia orgoglioso di me.}
+
+\input{chapters/999_ringraziamenti}
+
+\input{chapters/00_summary}
+
+\tableofcontents
+
+\mainmatter
+
+\input{chapters/01_intro}
+\input{chapters/02_sota-background}
+\input{chapters/03_data-retrieval}
+\input{chapters/04_data-generation}
+\input{chapters/05_student_fine-tuning}
+\input{chapters/06_metrics-and-evaluation}
+\input{chapters/07_results-and-discussion}
+\input{chapters/08_ui-and-db}
+\input{chapters/09_conclusion}
+
+\input{chapters/99_appendix}
+
+\bibliographystyle{apalike}
+\bibliography{biblio}
+
+\end{document}

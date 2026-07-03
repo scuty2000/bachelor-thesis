@@ -1,0 +1,145 @@
+\chapter{Generazione del Dataset Sintetico (Teacher Model)}
+Il presente capitolo descrive la prima fase operativa dell'architettura di Machine Learning di PreBioChem-Fetch, ovvero la creazione del dataset supervisionato sintetico necessario per il successivo addestramento del modello \textit{Student}. In questo contesto, il modello \textit{Teacher} agisce come annotatore automatico, analizzando i testi delle pubblicazioni in input (X) e generando in modo autonomo le rispettive strutture relazionali corrette (Y), fornendo così il \textit{silver standard} dataset su cui far convergere i pesi dello \textit{Student}.
+
+Verranno illustrati i requisiti infrastrutturali che hanno motivato l'utilizzo del supercomputer Leonardo di CINECA, il setup architetturale del modello scelto e le tecniche di \textit{Prompt Engineering} adottate per vincolare l'output generativo.
+
+\section{Infrastruttura HPC: Supercomputer Leonardo}
+L'esecuzione in inferenza di LLM di grandi dimensioni impone requisiti hardware proibitivi per l'hardware consumer-grade o per i cluster dipartimentali. Il caricamento in memoria dei pesi di un modello di 300-500 miliardi di parametri, unito alla gestione delle context window sufficientemente ampie da contenere l'intero testo Markdown di una pubblicazione scientifica, richiede centinaia di gigabyte di VRAM e un'elevata larghezza di banda della memoria.
+
+Per ovviare a questo limite computazionale, il deployment del modello \textit{Teacher} è stato delegato all'infrastruttura HPC (\textit{High Performance Computing}) del supercomputer Leonardo, ospitato presso il data center di CINECA. Classificato tra i supercomputer più potenti al mondo, Leonardo dispone di un'architettura ibrida specificamente progettata per carichi di lavoro legati all'intelligenza artificiale.
+
+Nello specifico l'inferenza è stata eseguita parallelizzando il carico computazionale all'interno della partizione Booster del cluster, equipaggiata con acceleratori GPU ad altissime prestazioni. In particolare sono stati utilizzati per l'inferenza 6 nodi di questa partizione, ciascuno con 4 A100 da 64~GB di VRAM per un totale di 1.5~TB di VRAM disponibile.
+
+\section{Scelta del Modello Teacher}
+La progettazione della fase di Knowledge Distillation ha richiesto un'attenta valutazione nella scelta del modello \textit{Teacher}, escludendo valutazioni soggettive rispetto ai dati generati o limitate al numero di parametri, in favore di una selezione mirata e data-driven. La decisione finale sul modello da adottare è il risultato di un confronto con le alternative disponibili allo stato dell'arte, sia proprietarie (come GPT-4, Gemini o Claude) che open-weights (come LLaMa, GLM o Mixtral).
+
+In primo luogo, l'esigenza di sviluppare una pipeline di estrazione interamente riproducibile, trasparente e scalabile ha escluso a priori l'adozione di modelli closed-source. Affidarsi ad API di terze parti avrebbe inoltre introdotto limitazioni operative, tra cui costi di inferenza elevati per processare interi corpora testuali di grandi dimensioni e problematiche di data privacy e violazioni di licenza derivanti dalla trasmissione a server esterni di letteratura scientifica protetta da copyright.
+
+Scartate le soluzioni proprietarie, all'interno del panorama open-weights, la scelta è stata guidata da tre fattori determinanti ai fini del task di Document-level n-ary Relation Extraction:
+\begin{enumerate}
+    \item \textbf{Efficienza Computazionale:} L'elaborazione di 300 pubblicazioni complete richiede una grande mole di calcolo. È necessario utilizzare un modello che sia in grado di effettuare le estrazioni in tempi ragionevoli senza compromessi estremi sulle prestazioni;
+    \item \textbf{Finestra di Contesto:} La letteratura scientifica convertita in Markdown genera sequenze estremamente lunghe. Modelli con finestre di contesto standard (es. 8000 token) avrebbero costretto a frammentare il testo (chunking), causando l'irrimediabile perdita delle dipendenze a lungo raggio tra le entità chimiche descritte in paragrafi distanti tra loro. È quindi necessario un modello che abbia una finestra di contesto adeguata;
+    \item \textbf{Aderenza al formato strutturato e capacità di ``reasoning'':} Il task di estrazione prevede la generazione di una struttura JSON rigida, richiedendo quindi una capacità di aderire strettamente alle istruzioni fornite;
+\end{enumerate}
+
+Al fine di individuare il modello più idoneo a soddisfare questi tre requisiti, la Tabella \ref{tab:benchmark_teacher} confronta le prestazioni dei principali LLM open-weights sui benchmark di interesse. I risultati evidenziano come l'architettura scelta offra il miglior compromesso tra capacità di ragionamento scientifico ed efficienza computazionale.
+
+\begin{sidewaystable}[p]
+    \centering
+    \renewcommand{\arraystretch}{2.5} 
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{c c l c c c c c c c}
+        \toprule
+        % Intestazioni 
+        & &
+        \makecell[l]{\textbf{Model}} &
+        \makecell[c]{\textbf{\# of Parameters}} &
+        \makecell[c]{\textbf{Context Window} \\ \textit{\small (\# of tokens)}} &
+        \makecell[c]{\textbf{GPQA Diamond} \\ \textit{\small (Scientific Reasoning)}} &
+        \makecell[c]{\textbf{Humanity's Last Exam} \\ \textit{\small (Reasoning and Knowledge)}} &
+        \makecell[c]{\textbf{SciCode} \\ \textit{\small (Coding)}} &
+        \makecell[c]{\textbf{IFBench} \\ \textit{\small (Instruction Following)}} &
+        \makecell[c]{\textbf{AA-LCR} \\ \textit{\small (Long Context)}} \\
+        \midrule
+        
+        % ================= BASE MODELS =================
+        \multirow{3.5}{*}{\rotatebox[origin=c]{90}{\textbf{Base Models}}} 
+        & Mistral & \makecell[l]{Mistral Large 3 \\ \textit{\small (MoE)}} & \makecell[c]{675B \\ \textit{\small (active 41B)}} & 256k & 68\% & 4\% & 36\% & 36\% & 35\% \\
+        \cmidrule{2-10}
+        
+        & Meta & \makecell[l]{Llama 4 Maverick \\ \textit{\small (MoE)}} & \makecell[c]{402B \\ \textit{\small (active 17B)}} & \textbf{1M} & 67\% & 5\% & 33\% & 43\% & 46\% \\
+        \cmidrule{2-10}
+        
+        & Cohere & \makecell[l]{Command A \\ \textit{\small (Dense)}} & 111B & 256k & 53\% & 5\% & 28\% & 37\% & 18\% \\
+        
+        \midrule\midrule
+        
+        % ================= REASONING MODELS =================
+        \multirow{9}{*}{\rotatebox[origin=c]{90}{\textbf{Reasoning Models}}} 
+        
+        % --- Famiglia GLM (2 modelli) ---
+        & \multirow{2}{*}{GLM} 
+        & \makecell[l]{GLM-5 \\ \textit{\small (reasoning, MoE)}} & \makecell[c]{744B \\ \textit{\small (active 40B)}} & 200k & 82\% & \underline{27\%} & \underline{46\%} & \underline{72\%} & 63\% \\
+        & & \makecell[l]{GLM-4.6V \\ \textit{\small (reasoning, Dense)}} & 108B & 128k & 72\% & 9\% & 30\% & 30\% & 40\% \\
+        \cmidrule{2-10}
+        
+        % --- Singoli (1 modello ciascuno) ---
+        & DeepSeek & \makecell[l]{DeepSeek V3.2 \\ \textit{\small (reasoning, MoE)}} & \makecell[c]{685B \\ \textit{\small (active 37B)}} & 128k & 84\% & 22\% & 39\% & 61\% & \underline{65\%} \\
+        \cmidrule{2-10}
+        
+        & Moonshot & \makecell[l]{KIMI-2.5 \\ \textit{\small (reasoning, MoE)}} & \makecell[c]{1000B \\ \textit{\small (active 32B)}} & 256k & \underline{88\%} & \textbf{29\%} & \textbf{49\%} & 70\% & \underline{65\%} \\
+        \cmidrule{2-10}
+        
+        & MiniMax & \makecell[l]{MiniMax-M2.5 \\ \textit{\small (reasoning, MoE)}} & \makecell[c]{203B \\ \textit{\small (active 10B)}} & 205k & 85\% & 19\% & 43\% & \underline{72\%} & \textbf{66\%} \\
+        \cmidrule{2-10}
+        
+        & OSS & \makecell[l]{gpt-oss-120B (high) \\ \textit{\small (reasoning, MoE)}} & \makecell[c]{120B \\ \textit{\small (active 5.1B)}} & 131k & 78\% & 19\% & 39\% & 69\% & 51\% \\
+
+        \cmidrule{2-10}
+
+        % --- Famiglia Qwen (2 modelli) ---
+        & \multirow{2}{*}{Qwen} 
+        & \makecell[l]{\textbf{Qwen3.5-397B-A17B} \\ \textit{\small (reasoning, MoE)}} & \makecell[c]{397B \\ \textit{\small (active 17B)}} & \underline{262k} & \textbf{89\%} & \underline{27\%} & 42\% & \textbf{79\%} & \textbf{66\%} \\
+        & & \makecell[l]{Qwen3.5-122B-A10B \\ \textit{\small (reasoning, MoE)}} & \makecell[c]{122B \\ \textit{\small (active 10B)}} & \underline{262k} & 83\% & 15\% & 36\% & 51\% & 56\% \\
+        
+        \bottomrule
+    \end{tabular}%
+    }
+    \caption{Confronto dei benchmark tra i modelli open-weight SOTA analizzati \cite{artificialanalysis}}
+    \label{tab:benchmark_teacher}
+\end{sidewaystable}
+
+\newpage
+Alla luce dei risultati riportati nella Tabella \ref{tab:benchmark_teacher}, la scelta finale per il modello \textit{Teacher} è ricaduta su Qwen3.5-397B-A17B. Questa soluzione, basata su un'architettura \textit{Mixture of Experts} (MoE), offre una combinazione ottimale tra capacità di ragionamento ed efficienza computazionale. Attivando solamente 17 miliardi di parametri durante l'inferenza, il modello rispetta i vincoli di memoria imposti dall'infrastruttura, mantenendo al contempo un'ampia finestra di contesto di 262.144 token ed un'ottima velocità di inferenza. Sotto il profilo delle prestazioni, l'architettura scelta domina i benchmark cruciali per il task di estrazione: registra il punteggio più alto nel ragionamento scientifico (GPQA all'89\%), primeggia nella capacità di seguire istruzioni rigide per la formattazione JSON e le regole di annotazione (IFBench al 79\%) e dimostra la migliore tenuta logica su testi lunghi (AA-LCR al 66\%). Tali metriche confermano la sua idoneità come annotatore automatico per la creazione del dataset.
+
+\section{Deployment Distribuito del Modello Teacher}
+Sebbene l'architettura MoE mitighi i costi di inferenza attivando solo una frazione dei parametri per ogni token, il caricamento in memoria dei 397 miliardi di pesi totali del modello Qwen3.5-397B-A17B eccede ampiamente la capacità di una singola GPU o di un singolo nodo. Il deployment per l'inferenza ha richiesto la progettazione di un'infrastruttura di inferenza distribuita, sfruttando molteplici nodi.
+
+\subsection{Inference Engine}
+Per massimizzare il throughput nella generazione di token ed ottimizzare la gestione della memoria, l'esecuzione del modello non si è basata sulle implementazioni classiche di Hugging Face e della libreria \texttt{transformers}, ma è stata affidata a vLLM \cite{kwon2023efficientmemorymanagementlarge}. Questo inference engine è stato scelto per l'implementazione della tecnica di \textit{PagedAttention}, che gestisce le chiavi e i valori (KV Cache) dell'attenzione in blocchi di memoria non contigui, riducendo drasticamente la frammentazione della VRAM e consentendo di processare batch di richieste concorrenti molto più ampi nonostante le context window estese richieste.
+
+\subsection{Topologia del Parallelismo (TP e PP)}
+Per distribuire i pesi del modello attraverso l'infrastruttura di Leonardo, è stata implementata una strategia di partizionamento ibrida che combina due paradigmi di parallelismo, come illustrato in figura \ref{fig:topology}:
+\begin{itemize}
+    \item \textbf{Tensor Parallelism (TP):} Questa tecnica partiziona i calcoli delle singole moltiplicazioni di matrice e le attention heads di un singolo layer del Transformer su più GPU. Poiché il TP richiede una comunicazione con bassissima latenza, il suo dominio (grado di TP) è stato limitato alle GPU presenti sullo stesso nodo (TP=4), sfruttando la banda del bus NVLink;
+    \item \textbf{Pipeline Parallelism (PP):} Per distribuire i rimanenti layer del modello attraverso nodi distinti, è stato adottato il Pipeline Parallelism. L'intera rete neurale è stata segmentata orizzontalmente in shard sequenziali, assegnando gruppi consecutivi di layer a nodi differenti (grado di PP=6). In questa configurazione, le attivazioni in uscita dall'ultimo layer di un nodo vengono trasmesse come input al primo layer del nodo successivo.
+\end{itemize}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1\linewidth]{images/04-1_inference-topology.png}
+    \caption{Topologia di inferenza distribuita (Tensor e Pipeline Parallelism) sul supercomputer Leonardo.}
+    \label{fig:topology}
+\end{figure}
+
+\subsection{Ray clustering e Rete Infiniband}
+La comunicazione tra i nodi distribuiti è stata orchestrata avvalendosi del framework Ray \cite{moritz2018raydistributedframeworkemerging}. Ray funge da backend distribuito per vLLM, orchestrando l'inizializzazione dei processi e la sincronizzazione dei worker su nodi separati. Affinché il passaggio di tensori tra un nodo e l'altro non diventi un bottleneck per l'inferenza, Ray è stato configurato per avvalersi della rete InfiniBand di Leonardo. La sua topologia di rete Dragonfly+ garantisce infatti connessioni node-to-node ad altissimo bandwidth e latenza nell'ordine dei microsecondi, essenziali per la trasmissione sincrona dei dati in un deployment distribuito. Lo script SLURM utilizzato per l'allocazione delle risorse e l'avvio dell'infrastruttura distribuita è riportato integralmente nell'appendice A (Listing \ref{lst:slurm_script}).
+
+Questa architettura ha permesso di unificare le 24 A100 in un unico cluster logico, fornendo a vLLM le risorse necessarie per servire il modello \textit{Teacher} in modo efficiente.
+
+\section{Prompt Engineering e Strategia di Estrazione}
+L'efficacia del modello \textit{Teacher} come annotatore automatico dipende criticamente dalla progettazione del \textit{prompt}, ovvero l'insieme di istruzioni, vincoli formali e contesto semantico forniti in input per guidare la generazione. Sfruttando le capacità di instruction following di Qwen3.5-397B-A17B, il prompt è stato studiato seguendo un approccio dichiarativo e modulare, volto a massimizzare l'accuratezza dell'estrazione e minimizzare i bias intrinsechi degli LLM.
+
+L'architettura del prompt si articola in quattro componenti logiche:
+
+\subsection{System Prompt e Restrizioni di Dominio}
+Il primo livello del prompt definisce il dominio operativo. Al modello viene assegnato il ruolo di \textit{Data Engineer} ed esperto in chimica prebiotica. Tuttavia, anziché affidarsi alla generica conoscenza pre-addestrata dell'LLM, il prompt definisce in modo esplicito e rigoroso cosa debba essere considerato un ``evento estraibile''.
+
+Viene implementato un filtro semantico stringente: il modello è istruito ad estrarre esclusivamente reazioni plausibili per la Terra primordiale o per ambienti extraterrestri (es. utilizzo di minerali come la fayalite, polveri di meteoriti, molecole semplici). Allo stesso tempo, il prompt fornisce una blacklist esplicita (esempi negativi), vietando l'estrazione di reazioni di controllo che utilizzano enzimi biologici moderni, catalizzatori purificati a base di metalli rari o modelli puramente teorici e computazionali. Questo perimetro garantisce che il dataset sintetico contenga solo dati sperimentali pertinenti al dominio di ricerca.
+
+\subsection{Regole ``Anti-Laziness'' e ``Zero-Math''}
+Gli LLM, essendo addestrati per generare risposte discorsive, tendono per loro natura a sintetizzare le informazioni ripetitive. Nel contesto della \textit{Data Extraction}, questo bias (noto come \textit{laziness}) causerebbe una perdita di dati significativa, soprattutto dalle strutture tabellari. Per neutralizzarlo, è stata inserita una direttiva definita ``\textit{Anti-Laziness Rule}'', che vieta esplicitamente l'uso di riassunti, ellissi (``...'') o troncamenti. Se una tabella di un articolo incrocia 10 catalizzatori con 5 temperature diverse, il modello è obbligato ad ``esplodere'' la griglia generando 50 elementi distinti all'interno del JSON, catturando ogni singola variante dell'esperimento.
+
+Parallelamente è stata introdotta la regola ``Zero-Math''. Gli LLM sono noti per la loro scarsa affidabilità nei calcoli aritmetici complessi. Il prompt vieta tassativamente al modello di effettuare conversione di unità di misura o di calcolare le masse, imponendo una fedeltà assoluta al testo sorgente (es. estrarre la stringa esatta ``30mg/ml'' senza tentare inferenze matematiche) per ridurre al minimo le allucinazioni numeriche.
+
+\subsection{Risoluzione delle Entità (Compound Inventory)}
+Per risolvere l'ambiguità delle co-referenze (molecole e composti indicati nei composti tramite numeri o sigle come ``3a'' o ``NWA 4482''), la strategia di esecuzione impone al modello un approccio a due fasi (Fase A e Fase B).
+
+Prima di generare le reazioni, il modello deve costruire un \texttt{compound\_inventory}, ovvero un inventario in cui ogni molecola viene normalizzata ed associata ad una chiave primaria (label). Nella fase successiva, la fase di mappatura delle reazioni, le entità chimiche (substrati, reagenti, catalizzatori, solventi, prodotti) non vengono descritte ex novo, ma vengono referenziate all'inventario tramite la label. Questo approccio disaccoppia l'entità chimica dal suo ruolo procedurale, garantendo coerenza strutturale nel JSON finale.
+
+\subsection{Chain-Of-Thought (CoT) e Schema JSON}
+Per mappare la topologia complessa delle sintesi prebiotiche, le istruzioni includono uno schema JSON gerarchico e rigoroso. Ogni evento estratto incapsula array di input ed output (con relative quantità e rese analizzate) ed un array \texttt{reaction\_steps} che preserva l'ordine cronologico delle condizioni ambientali applicate.
+
+L'aspetto più avanzato del prompt risiede nello step di pianificazione forzata (\textit{Mental Sandbox}). Prima di generare l'output JSON, il modello è costretto ad eseguire un'analisi preventiva del testo, identificando tabelle, contandone le righe e le colonne, e calcolando il totale delle reazioni attese. Questa tecnica, derivata dal paradigma della \textit{Chain-of-Thought} (CoT) \cite{wei2023chainofthoughtpromptingelicitsreasoning}, forza il meccanismo di attenzione del Transformer a focalizzarsi sull'intera ampiezza del documento e sul piano di lavoro da svolgere, agendo come meccanismo di auto-correzione che impedisce interruzioni premature durante la generazione del codice JSON.
+
+Il testo integrale del prompt, comprensivo delle istruzioni di ruolo, delle regole di vincolo e dello schema JSON richiesto in output, è consultabile nell'appendice B.

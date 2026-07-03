@@ -1,0 +1,47 @@
+\chapter{Risultati Sperimentali e Limitazioni}
+Questo capitolo presenta l'analisi delle prestazioni del modello \textit{Student} a seguito del processo di \textit{Supervised Fine-Tuning}. La valutazione è stata condotta sulla Ground Truth di 50 pubblicazioni, per un totale di 706 reazioni chimiche annotate, impiegando la pipeline di metriche semantiche e strutturali formalizzata nel capitolo 6. L'obiettivo è quantificare il contributo dell'addestramento alle performance del modello e, contestualmente, fornire un'analisi critica e qualitativa delle limitazioni residue del modello compatto.
+
+\section{Analisi Quantitativa}
+Per quantificare l'apprendimento del modello, confrontiamo le metriche ottenute dalla baseline zero-shot di Qwen3-4B-Thinking con la versione fine-tuned.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.9\linewidth]{images/07-1_scores.png}
+    \caption{Confronto tra la baseline zero-shot e il modello fine-tuned PreBioChem-4B.}
+    \label{fig:final_scores}
+\end{figure}
+
+I risultati mostrati in figura \ref{fig:final_scores}, evidenziano un importante miglioramento in tutti i livelli di valutazione, confermando l'efficacia della Knowledge Distillation e la qualità del dataset sintetico.
+\begin{itemize}
+    \item \textbf{Livello I (Riconoscimento delle Entità):} L'Entity F1 passa da 0.105 a 0.719. Disaggregando questo punteggio, il modello addestrato registra una Precision dello 0.690 e una notevole Recall dello 0.796. Questo indica che il modello ora individua quasi l'80\% di tutte le entità chimiche rilevanti presenti nei documenti. Avere una Recall superiore alla Precision è un compromesso ottimale nell'estrazione dei dati, poiché è preferibile estrarre qualche entità di troppo (es. solventi secondari) piuttosto che omettere reagenti fondamentali;
+    \item \textbf{Livello II (Allineamento Strutturale):} Lo Strict Score sale a 0.438. Essendo la metrica più severa, è fisiologico che registri il valore assoluto più basso. Questo punteggio conferma la frequente occorrenza del \textit{Chunking Mismatch}, ovvero del fatto che il modello identifica correttamente le entità, ma fatica a riprodurre l'esatta divisione in step scelta dagli annotatori umani (spesso comprimendo procedure multi-stadio in un'unica reazione macroscopica o viceversa);
+    \item \textbf{Livello III (Ricostruzione Logica):} Il Network F1 sale a 0.513 (con Precision 0.548 e Recall 0.516). Questo dato dimostra che, aggirando le rigidità del formato JSON, il modello \textit{Student} da 4 miliardi di parametri è in grado, in oltre la metà dei casi, di ricostruire con successo la mappa topologica del flusso di reazioni dai materiali di partenza ai prodotti finali.
+\end{itemize}
+
+\section{Analisi Qualitativa e Limitazioni del Modello}
+Nonostante gli evidenti successi quantitativi, un'ispezione manuale degli output generati dal modello fine-tuned ha permesso di individuare alcune criticità sistematiche. Queste limitazioni derivano principalmente dai vincoli intrinsechi dell'architettura a 4 miliardi di parametri e da alcuni trade-off innescati dalle rigide istruzioni del prompt di addestramento.
+
+\subsection{Ridondanza nelle quantità}
+Un primo difetto operativo riguarda la compilazione dei campi numerici all'interno del JSON. Le istruzioni originali prevedevano di separare il valore numerico esatto (da inserire in \texttt{amount.value.exact} o in caso di range in \texttt{amount.value.max} e \texttt{amount.value.min}) e l'unità di misura (da inserire in \texttt{amount.unit}) da eventuali stringhe descrittive (da inserire in \texttt{amount.value.text}). Il modello \textit{Student} mostra talvolta una difficoltà nel gestire questa mutua esclusione, tendendo a duplicare l'informazione (es. inserendo ``10'' in \texttt{amount.value.exact}, ``ml'' in \texttt{amount.unit} e ``10ml'' in \texttt{amount.value.text}). Questo comportamento evidenzia come modelli di taglia molto ridotta fatichino ad interiorizzare vincoli sintattici estremamente granulari, preferendo un approccio ridondante e conservativo.
+
+\subsection{Aderenza testuale rigida}
+Una limitazione che suscita interesse deriva da un eccesso di aderenza alle istruzioni. Il prompt imponeva al modello il divieto tassativo di allucinare, forzandolo ad estrarre solo ciò che è esplicitamente scritto nel testo. Sebbene questo abbia ridotto significativamente le allucinazioni chimiche, ha generato un effetto collaterale: quando un autore descrive i risultati utilizzando famiglie di reazioni note (es. ``sono stati rilevati i prodotti della reazione di Cannizzaro''), il modello estrae la stringa ``Cannizzaro Products'' senza risolverla esplicitamente in ``formiato'' e ``metanolo''. Il modello, pur possedendo verosimilmente la nozione chimica nei suoi pesi pre-addestrati, si rifiuta di espanderla nel JSON per non violare la regola che gli vieta di inserire entità non menzionate testualmente nel paper.
+
+\subsection{Long-Context Amnesia}
+Nonostante l'utilizzo di tecniche di ottimizzazione per gestire finestre di contesto di 128.000 token, PreBioChem-4B mostra evidenti limiti nel ragionamento a lunghissimo raggio. Nelle pubblicazioni scientifiche è prassi comune definire una procedura generale nelle prime pagine (specificando condizioni di reazione, solventi) e riportare decine di pagine dopo una tabella con gli ``Esperimenti 1-10'', indicando solamente le variazioni del catalizzatore o del substrato. Di fronte a queste strutture, se non viene opportunamente richiamata la procedura generale nel testo, il modello estrae il nuovo esperimento ma fallisce nel ricollegarlo alle condizioni sperimentali dichiarate all'inizio del documento. Questa perdita di contesto porta alla generazione di oggetti JSON strutturalmente corretti, ma semanticamente impoveriti delle condizioni di reazione.
+
+\subsection{Falsi Positivi fuori dominio}
+L'ultima criticità riguarda la capacità del modello di discriminare l'intento di un esperimento. Il task richiedeva di estrarre unicamente "reazioni prebiotiche". Tuttavia, il modello estrae occasionalmente reazioni esterne a questo dominio, come ad esempio:
+\begin{itemize}
+    \item Reazioni di titolazione o purificazione eseguite per verificare la qualità dei reagenti commerciali acquistati prima dell'esperimento vero e proprio;
+    \item \textit{Pathway} chimici puramente teorici o computazionali proposti dall'autore nel paragrafo di discussione, scambiandoli per procedure effettivamente eseguite in laboratorio. Questa incapacità di separare l'esperimento centrale dalla speculazione teorica dimostra che, per un modello di 4 miliardi di parametri, il confine semantico tra una reazione descritta e una reazione materialmente condotta in contesto prebiotico rimane ancora sfumato.
+\end{itemize}
+
+\section{Definizione della nuova Baseline}
+Alla luce delle considerazioni emerse, l'architettura PreBioChem-Fetch non si configura come un affinamento di tecniche esistenti, bensì come la formalizzazione di un nuovo task specifico nel panorama dell'Intelligenza Artificiale Generativa applicata alla letteratura scientifica. L'estrazione relazionale n-aria a livello di documento, declinata nei rigidi e peculiari vincoli della chimica prebiotica, rappresenta infatti una nicchia di ricerca finora inesplorata, per la quale non esistevano né dataset di riferimento né metriche di valutazione dedicate.
+
+In questo contesto, il presente lavoro di tesi assolve ad un duplice scopo. In primo luogo, dimostra la fattibilità della Knowledge Distillation per trasferire complesse capacità di ragionamento chemioinformatico da un modello generalista di grandi dimensioni (397B) a un modello compatto e specializzato. In secondo luogo, stabilisce la prima solida baseline quantitativa per questo nuovo dominio.
+
+Raggiungere le prestazioni evidenziate nella figura \ref{fig:final_scores} con un modello di soli quattro miliardi di parametri, capace di operare in inferenza in modo efficiente e locale su hardware consumer-grade, certifica che l'automazione della \textit{Data Extraction} per la chimica prebiotica è oggi un traguardo realizzabile.
+
+Nonostante le limitazioni residue, \textit{PreBioChem-4B} fornisce alla comunità scientifica un punto di partenza robusto. Tuttavia, l'estrazione dell'informazione è solo il primo passo dell'architettura \textit{PreBioChem-Fetch}. Affinché questo insieme di dati relazionali, generato in formato JSON, diventi uno strumento realmente utile per i chimici e ricercatori, è necessario progettarne l'archiviazione, l'indicizzazione e l'interrogazione. Le scelte architetturali relative alla persistenza del dato e alla costruzione del database dedicato saranno oggetto del capitolo 8.

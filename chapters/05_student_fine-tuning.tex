@@ -1,0 +1,105 @@
+\chapter{Supervised Fine-Tuning del Modello Student}
+La generazione del dataset sintetico, descritta nel capitolo precedente, ha fornito il silver standard necessario per il processo di Knowledge Distillation. Questo capitolo illustra la seconda macro-fase dell'architettura di \textit{PreBioChem-Fetch}, ovvero l'addestramento del modello \textit{Student}. L'obiettivo è internalizzare le capacità estrattive del \textit{Teacher} all'interno di un modello di dimensioni ridotte, rendendo la pipeline sostenibile per l'esecuzione in produzione su hardware consumer-grade. Verranno discussi la logica dietro la scelta del modello di base, le tecniche di formattazione del dataset per il \textit{Supervised Fine-Tuning} (SFT) e l'applicazione di metodi di \textit{Parameter-Efficient Fine-Tuning} (PEFT).
+
+\section{Scelta del Modello Student}
+Mentre la selezione del modello \textit{Teacher} ha privilegiato la massimizzazione assoluta delle capacità di ragionamento e di adesione alle istruzioni di modelli di grandi dimensioni, la scelta del modello \textit{Student} risponde a requisiti diametralmente opposti, preferendo efficienza in inferenza, bassa latenza ed un footprint di memoria compatibile con le moderne GPU consumer-grade o con hardware dipartimentale.
+
+Per soddisfare questi vincoli, la ricerca si è orientata verso la fascia dei modelli open-weights di taglia piccola, scendendo fino alla soglia dei 4 miliardi di parametri. Tuttavia, a differenza di quanto fatto per il \textit{Teacher}, la selezione non si è basata sui benchmark generalisti pubblici. Si è optato infatti per un approccio di valutazione empirica e domain-specific. I principali modelli allo stato dell'arte in questa fascia di peso sono stati sottoposti ad un test preliminare di estrazione sul \textit{test set} (la Ground Truth di 50 pubblicazioni annotate manualmente, introdotta nel capitolo 3).
+
+\subsection{Metrica preliminare}
+Per misurare oggettivamente la performance di base di questi candidati prima di avviare l'addestramento, è stata applicata una metrica algoritmica custom, sviluppata appositamente per valutare sia la validità sintattica del JSON generato, sia la precisione semantica nell'estrazione delle reazioni chimiche. I dettagli matematici e l'analisi quantitativa completa di questa metrica saranno discussi nel capitolo 6.
+
+Ai fini della selezione del modello \textit{Student}, l'analisi preliminare \textit{zero-shot} ha evidenziato Qwen3-4B-Thinking come modello migliore nel confronto rispetto ai principali competitor nella fascia 3B-4B. I risultati aggregati dei test sulla Ground Truth sono riassunti nella tabella \ref{tab:eval_student_base}:
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{c c c c}
+        \toprule
+         Modello & Entity F1\footnote{Calcolato su Precision e Recall nell'estrazione e normalizzazione delle entità chimiche.} & Network F1\footnote{Calcolato su Precision e Recall degli archi della chiusura transitiva dei Grafi Aciclici Orientati (DAG).} & Strict Score\footnote{Calcolato applicando l'Algoritmo Ungherese per massimizzare la similarità di Jaccard, normalizzando il risultato per la cardinalità maggiore.} \\
+         \midrule
+         Ministral-3-3B-Instruct-2512 & 0.074 & 0.029 & 0.043 \\
+         Phi-3.5-mini-instruct & 0.035 & 0.025 & 0.028 \\
+         gemma-3-4b-it & 0.033 & 0.013 & 0.004 \\
+         Llama-3.2-3B-Instruct & 0.004 & 0.015 & 0.002 \\
+         \textbf{Qwen3-4B-Thinking-2507} & \textbf{0.105} & \textbf{0.064} & \textbf{0.070} \\
+         \bottomrule
+    \end{tabular}
+    \caption{Confronto delle prestazioni pre-addestramento (zero-shot)}
+    \label{tab:eval_student_base}
+\end{table}
+
+Questa valutazione empirica evidenzia due aspetti fondamentali che giustificano l'architettura del progetto:
+\begin{enumerate}
+    \item \textbf{Necessità del fine-tuning:} I punteggi assoluti, bassi per tutti i candidati, dimostrano che nessuno di questi modelli possiede nativamente l'allineamento necessario per eseguire un task di estrazione relazionale n-aria così formattato. Questo evidenzia la necessità di procedere con il fine-tuning.
+    \item \textbf{Vantaggio dell'architettura ``Thinking'':} In termini relativi, il modello Qwen dimostra come l'integrazione di una fase di ragionamento interno (\textit{Chain-of-Thought}) influisca positivamente sulle capacità di aderire al prompt e di strutturare logicamente l'output, superando gli altri candidati in ogni singola componente della metrica.
+\end{enumerate}
+
+\section{Preparazione del Dataset e Formato Alpaca}
+Una volta completata la generazione del silver standard tramite l'inferenza del modello \textit{Teacher}, i dati grezzi (costituiti dalle coppie di pubblicazioni in Markdown e dalle relative estrazioni in JSON) devono essere riorganizzati in una struttura dati standardizzata. Affinché il \textit{Supervised Fine-Tuning} (SFT) sia efficace, è fondamentale che i pesi del modello vengano aggiornati non solo sul testo generato, ma sulla precisa correlazione tra un comando ricevuto, un contesto fornito e la soluzione attesa.
+
+A tale scopo, l'intero dataset sintetico è stato processato e convertito nel formato Alpaca \cite{alpaca}, uno standard ampiamente consolidato nella letteratura del \textit{Natural Language Processing} (NLP) per l'\textit{Instruction Tuning}. Il formato Alpaca prevede la strutturazione di ciascun sample di addestramento in un oggetto JSON contenente tre chiavi distinte:
+\begin{itemize}
+    \item \texttt{instruction}: Contiene il comando che il modello deve eseguire. In particolare è stata utilizzata una versione ridotta del prompt del modello \textit{Teacher}, con lo scopo di risparmiare token nella context window e prevenire la \textit{prompt dilution}, massimizzando il peso assegnato ai token del paper scientifico, mantenendo la definizione dello schema JSON ed i vincoli operativi essenziali;
+    \item \texttt{input}: Rappresenta il contesto informativo su cui il modello deve operare. In questa chiave è stato inserito l'intero corpo della pubblicazione scientifica in formato Markdown;
+    \item \texttt{output}: Costituisce l'output desiderato (ovvero il target della funzione di \textit{Cross-Entropy Loss} durante la \textit{backpropagation}). Qui è stato inserito il flusso di CoT seguito dal JSON generati dal modello \textit{Teacher}.
+\end{itemize}
+
+\subsection{Integrazione degli esempi negativi}
+È in questa fase di formattazione che la scelta di conservare una percentuale controllata (pari al 10\%) di documenti privi di reazioni chimiche (descritta nel capitolo 3) si rivela determinante.
+
+Fornire questi esempi negativi durante il SFT è un requisito cruciale per preservare la capacità discriminativa del modello. Questa tecnica di regolarizzazione istruisce la rete non solo a popolare accuratamente il JSON in presenza di entità valide, ma anche a riconoscere proattivamente l'assenza di reazioni, inibendo la generazione di dati per allucinazione.
+
+\section{Parameter-Efficient Fine-Tuning (PEFT) e LoRA}
+Sebbene Qwen3-4B-Thinking sia un modello estremamente compatto rispetto al \textit{Teacher}, l'aggiornamento di tutti i suoi 4 miliardi di parametri con un contesto di 256.000 token tramite un approccio tradizionale di \textit{Full Fine-Tuning} (FFT) imporrebbe requisiti di memoria molto elevati. Durante la fase di addestramento infatti, la VRAM della GPU non deve ospitare solamente i pesi del modello, ma anche le attivazioni, i gradienti calcolati durante la backpropagation e, soprattutto, gli stati dell'ottimizzatore.
+
+Per aggirare questo collo di bottiglia e mantenere l'addestramento fattibile, è stato adottato il \textit{Parameter-Efficient Fine-Tuning} (PEFT) \cite{xu2023parameterefficientfinetuningmethodspretrained}, ed in particolare il metodo LoRA (\textit{Low-Rank Adaptation}) \cite{hu2021loralowrankadaptationlarge}.
+
+L'assunto matematico alla base di LoRA è che le matrici dei pesi pre-addestrati possiedano una ``dimensione intrinseca'' a basso rango durante l'addestramento verso un dominio specifico. Invece di modificare la matrice dei pesi originali del modello, come mostrato in figura \ref{fig:lora}, LoRA congela l'intera rete neurale pre-addestrata e inietta dei piccoli moduli addestrabili (adapter) parallelamente ai layer lineari dell'architettura Transformer.
+
+Formalmente, data una matrice di pesi pre-addestrata $W_0 \in \mathbb{R}^{d\times k}$, l'aggiornamento dei pesi $\Delta W$ non viene appreso direttamente. Viene invece approssimato tramite la moltiplicazione di due matrici a basso rango A e B:
+\[
+W = W_0 + \Delta W = W_0 + BA
+\]
+Dove $B \in \mathbb{R}^{d\times r}$ e $A \in \mathbb{R}^{r\times k}$, ed il parametro $r \ll \min(d,k)$ rappresenta il rango spaziale (\textit{rank}). Durante il \textit{forward pass}, l'input $x$ viene moltiplicato sia per i pesi congelati originali sia per l'adattatore a basso rango, sommando i risultati:
+\[
+h = W_0x + \Delta Wx = W_0x + BAx
+\]
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=1\linewidth]{images/05-1_lora.png}
+    \caption{Architettura del Parameter-Efficient Fine-Tuning basata su moduli LoRA.}
+    \label{fig:lora}
+\end{figure}
+
+Questo approccio offre diversi vantaggi:
+\begin{enumerate}
+    \item \textbf{Abbattimento del footprint di memoria:} Congelando la rete base, i gradienti e gli stati dell'ottimizzatore vengono calcolati esclusivamente per le matrici $A$ e $B$. Questo riduce il numero di parametri attivamente addestrabili di oltre il 95\%, abbattendo il consumo di VRAM ad una frazione rispetto al FFT;
+    \item \textbf{Nessuna latenza aggiunta in inferenza:} Una volta terminato il fine-tuning, le matrici $BA$ possono essere fuse (\textit{merged}) all'interno dei pesi originali $W_0$. Questo garantisce che il modello \textit{Student} abbia esattamente la stessa architettura, e stessa latenza, del modello originale;
+    \item \textbf{Prevenzione del \textit{Catastrophic Forgetting}:} Mantenendo intatti i pesi originali, il modello preserva la sua capacità di inferenza generale.
+\end{enumerate}
+
+\subsection{LLaMA-Factory e RS-LoRA}
+Per orchestrare questo processo in modo efficiente, l'intera pipeline è stata costruita avvalendosi di LLaMA-Factory \cite{zheng2024llamafactoryunifiedefficientfinetuning}, un framework unificato che astrae l'implementazione tramite PyTorch.
+
+Considerata la complessità del task di estrazione da testi scientifici lunghi, l'approccio LoRA standard è stato potenziato adottando la variante RS-LoRA (\textit{Rank-Stabilized LoRA}) \cite{kalajdzievski2023rankstabilizationscalingfactor}. Mentre il metodo LoRA classico scala le attivazioni dell'adattatore per un fattore $\frac{\alpha}{r}$, RS-LoRA introduce un fattore di scaling pari a $\frac{\alpha}{\sqrt{r}}$. Questa correzione matematica stabilizza la magnitudo dei gradienti, permettendo l'utilizzo di ranghi molto elevati senza destabilizzare la funzione di Loss.
+
+Nello specifico, la configurazione ha previsto:
+\begin{itemize}
+    \item \textbf{Targeting globale (\texttt{lora\_target: all}):} Gli adattatori sono stati iniettati in tutti i layer lineari del Transformer (inclusi i \textit{feed-forward network}), massimizzando la capacità di adattamento;
+    \item \textbf{Rank Esteso:} È stato impostato un rango $r = 128$ con un moltiplicatore $\alpha = 128$. Questo rank insolitamente alto conferisce allo \textit{Student} capacità quasi equiparabili al FFT, applicando al contempo un \textit{Dropout} del 5\% (\texttt{lora\_dropout = 0.05}) alle matrici dell'adattatore per prevenire l'overfitting.
+\end{itemize}
+
+\section{Setup Sperimentale ed Ottimizzazione}
+La sfida più complessa dell'addestramento deriva dalla necessità di non frammentare le pubblicazioni in Markdown. Per evitare la perdita di relazioni chimiche discusse in più chunk di testo, l'addestramento ha richiesto di mantenere intatta una finestra di contesto di 128.000 token (\texttt{cutoff\_len: 128000}).
+
+Elaborare sequenze di questa grandezza causa una crescita quadratica dell'occupazione di memoria per il calcolo dell'attenzione. Per impedire errori di \textit{Out-Of-Memory} (OOM), nella configurazione di LLaMA-Factory sono state impiegate numerose ottimizzazioni:
+\begin{itemize}
+    \item \textbf{FlashAttention 2 (\texttt{flash\_attn: fa2}):} Ottimizza l'accesso alla memoria della GPU riducendo le letture/scritture in memoria globale (HBM) operando direttamente in SRAM tramite \textit{kernel fusion};
+    \item \textbf{Gradient Checkpointing (\texttt{gradient\_checkpointing: true}):} Invece di conservare tutte le attivazioni intermedie del \textit{forward pass} per il calcolo dei gradienti nel \textit{backward pass}, questa tecnica elimina le attivazioni dalla memoria e le ricalcola al volo solo quando necessario;
+    \item \textbf{Optimizer Quantizzato e Liger Kernel:} Gli stati dell'ottimizzatore sono stati ridotti ricorrendo all'algoritmo \textit{AdamW} a 8 bit (\texttt{optim: adamw\_8bit}) \cite{loshchilov2019decoupledweightdecayregularization} dimezzando l'impronta di memoria rispetto alla versione a 32 bit. Inoltre, l'utilizzo dei Liger Kernel (\texttt{enable\_liger\_kernel: true}) \cite{hsu2025ligerkernelefficienttriton} ha ulteriormente ridotto il consumo di memoria scambiando le operazioni standard di Hugging Face con kernel Triton altamente ottimizzati per l'hardware NVIDIA.
+\end{itemize}
+
+Grazie a queste tecniche, è stata ridotta notevolmente la quantità di memoria richiesta rendendo possibile addestrare la rete. Per simulare un \textit{batch size} più ampio nonostante i vincoli hardware (1 sample alla volta per GPU), si è sfruttata la \textit{Gradient Accumulation} con 4 step (\texttt{gradient\_accumulation\_steps: 4}). Il fine-tuning è stato eseguito per 15 epoche, impiegando un \textit{learning rate} di picco pari a $2 \times 10^{-4}$. Per stabilizzare l'avvio della discesa del gradiente, il tasso di apprendimento ha seguito uno \textit{scheduler} di tipo coseno (\texttt{lr\_scheduler\_type: cosine}), preceduto da una fase di \textit{warmup} sul 5\% degli step totali.
+
+Nell'appendice C viene mostrata integralmente la configurazione di LLaMA-Factory utilizzata per il fine-tuning del modello \textit{Student}.
